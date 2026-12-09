@@ -1,0 +1,40 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <Version>1.0.0</Version>
+    <!-- exe のアイコン（エクスプローラー・タスクバー）。Assets\Fusuma.ico は tools\IconGenerator で AppIcon.cs から作る -->
+    <ApplicationIcon>Assets\Fusuma.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- ウィンドウのアイコン（Alt+Tab など） -->
+    <Resource Include="Assets\Fusuma.ico" />
+    <None Remove="Assets\IconPreview\**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="SharpCompress" Version="0.50.12" />
+  </ItemGroup>
+
+  <!-- 単体テストのプロジェクトはこのフォルダの下にあるので、アプリ本体には含めない -->
+  <ItemGroup>
+    <Compile Remove="Fusuma.Tests\**" />
+    <Page Remove="Fusuma.Tests\**" />
+    <None Remove="Fusuma.Tests\**" />
+    <EmbeddedResource Remove="Fusuma.Tests\**" />
+  </ItemGroup>
+
+  <!-- アイコンを作る道具（tools\IconGenerator）もアプリ本体には含めない -->
+  <ItemGroup>
+    <Compile Remove="tools\**" />
+    <Page Remove="tools\**" />
+    <None Remove="tools\**" />
+    <EmbeddedResource Remove="tools\**" />
+  </ItemGroup>
+
+</Project>

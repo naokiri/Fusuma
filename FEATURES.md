@@ -416,6 +416,10 @@ dotnet test Fusuma.Tests
 
 ## 配布
 
+- ライセンス：GNU General Public License v3.0 or later（GPL-3.0-or-later）。全文は `LICENSE`
+  - Copyright (C) 2026 Naoaki Iwakiri
+  - 発行した exe には SharpCompress・.NET・WPF（いずれも MIT）が含まれる。それぞれの著作権表示とライセンス文は `THIRD-PARTY-NOTICES.md`
+  - 発行すると、`LICENSE` と `THIRD-PARTY-NOTICES.md` も `publish\` に置く。exe を配るときは一緒に配る（GPL により、配るときはソースも手に入るようにする。公開リポジトリの同じ版のタグでよい）
 - [x] 単一の .exe として発行（`publish\Fusuma.exe`、約 70 MB。.NET を入れていない PC でも動く）
 
 ```powershell

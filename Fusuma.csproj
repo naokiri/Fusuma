@@ -7,6 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <Version>1.0.0</Version>
+    <!-- exe のプロパティ（詳細）に出る -->
+    <Copyright>Copyright (C) 2026 Naoaki Iwakiri. Licensed under GPL-3.0-or-later.</Copyright>
     <!-- exe のアイコン（エクスプローラー・タスクバー）。Assets\Fusuma.ico は tools\IconGenerator で AppIcon.cs から作る -->
     <ApplicationIcon>Assets\Fusuma.ico</ApplicationIcon>
   </PropertyGroup>
@@ -15,6 +17,12 @@
     <!-- ウィンドウのアイコン（Alt+Tab など） -->
     <Resource Include="Assets\Fusuma.ico" />
     <None Remove="Assets\IconPreview\**" />
+  </ItemGroup>
+
+  <!-- 配る exe と一緒に、ライセンスと、exe に含まれるライブラリのライセンスを置く -->
+  <ItemGroup>
+    <None Include="LICENSE" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="THIRD-PARTY-NOTICES.md" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

@@ -11,6 +11,7 @@
 
 ### 追加
 
+- ライセンスを GPL-3.0-or-later に（`LICENSE`）。exe に含まれるライブラリのライセンスを `THIRD-PARTY-NOTICES.md` にまとめ、発行時に exe と一緒に置く
 - C# / WPF（.NET 8）で画像ビューアのプロジェクトを作成
 - 画像を開く：ドラッグ＆ドロップ、Ctrl+O のファイル選択ダイアログ、コマンドライン引数
 - JPEG / PNG / GIF / BMP / TIFF / ICO / JPEG XR の表示（Windows 標準の WIC を使用）

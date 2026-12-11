@@ -47,6 +47,11 @@ public sealed class BrowserItem : INotifyPropertyChanged
     /// <summary>ツールチップの 2 行目に出す補足（お気に入りではファイルがあるフォルダ）</summary>
     public string? Detail { get; init; }
 
+    /// <summary>名前の下に小さく出す 1 行（履歴では読んでいた位置と、最後に開いた日時）</summary>
+    public string? Caption { get; init; }
+
+    public bool HasCaption => !string.IsNullOrEmpty(Caption);
+
     /// <summary>お気に入りに登録されているか（星を付ける）</summary>
     public bool IsFavorite
     {

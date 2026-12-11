@@ -57,19 +57,31 @@ public class BrowserFilterTests
     [Fact]
     public void 括弧の中を出てきた順に取り出す()
     {
-        Assert.Equal(new[] { "C99", "サークル名 (作者名)", "作者名", "完結" },
+        Assert.Equal(new[] { "C99", "サークル名", "作者名", "完結" },
             BrowserFilter.BracketedParts("(C99) [サークル名 (作者名)] タイトル 第1巻 [完結].zip"));
     }
 
     [Fact]
-    public void 内側の括弧も外側の次に取り出す()
+    public void 外側は内側の括弧を除いた残り_その次に内側()
     {
-        Assert.Equal(new[] { "foo (bar)", "bar" }, BrowserFilter.BracketedParts("[foo (bar)] baz"));
+        Assert.Equal(new[] { "foo", "bar" }, BrowserFilter.BracketedParts("[foo (bar)] baz"));
         // 何重でも、同じ種類の括弧でも
-        Assert.Equal(new[] { "a [b (c)]", "b (c)", "c" }, BrowserFilter.BracketedParts("[a [b (c)]] d.zip"));
-        Assert.Equal(new[] { "x (y)", "y" }, BrowserFilter.BracketedParts("(x (y)).zip"));
-        // 内側で取り出したものが後でまた出てきても一度だけ
-        Assert.Equal(new[] { "(z)", "z" }, BrowserFilter.BracketedParts("[(z)] [z].zip"));
+        Assert.Equal(new[] { "a", "b", "c" }, BrowserFilter.BracketedParts("[a [b (c)]] d.zip"));
+        Assert.Equal(new[] { "x", "y" }, BrowserFilter.BracketedParts("(x (y)).zip"));
+        // 内側が途中にあっても、残りの前後をつなぐ
+        Assert.Equal(new[] { "前 後", "中" }, BrowserFilter.BracketedParts("[前 (中) 後].zip"));
+        // 内側を除くと何も残らなければ、外側は出さない。後でまた出てきても一度だけ
+        Assert.Equal(new[] { "z" }, BrowserFilter.BracketedParts("[(z)] [z].zip"));
+    }
+
+    [Theory]
+    [InlineData("a (b) c [d]", "a c")]
+    [InlineData("(b)", "")]
+    [InlineData("a (未完", "a (未完")]   // 閉じていない括弧は残す
+    [InlineData("a（全角）b", "a b")]
+    public void 括弧の部分を除く(string text, string expected)
+    {
+        Assert.Equal(expected, BrowserFilter.RemoveBracketed(text));
     }
 
     [Fact]

@@ -67,11 +67,23 @@ public partial class MainWindow : Window
     private bool _sidePanelOpen;
     // ステータスバー：マウスが下端に近いあいだは、非表示の設定でも出す。離れたら少し待ってから隠す
     private bool _statusBarHover;
+
+    // ページのスライダー：つまみを動かしている間か、プログラムから値を変えている間か
+    private bool _pageSliderDragging;
+    private bool _pageSliderUpdating;
+    // つまみを動かしている間は、少しずつ間引いてページを表示する（全部のページを読み込まないように）
+    private readonly DispatcherTimer _pageSliderTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
     private readonly DispatcherTimer _statusBarHideTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
     // タイトルバー：非表示の設定でも、マウスが上端に近いあいだは重ねて出す。
     // 出しているあいだその範囲は Windows のタイトルバーの扱いになり、マウスの動きが届かなくなるので、カーソルの位置を少しおきに見て隠す
     private bool _titleBarHover;
     private readonly DispatcherTimer _titleBarHideTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
+    // 開いた圧縮ファイル・フォルダの履歴と、読んでいたページ
+    private readonly ReadingHistory _history;
+    // 表示中のものの履歴のキー（履歴を残さないもの・設定なら null）
+    private string? _historyKey;
+    // めくるたびには書かず、めくり終えて少したったら保存する
+    private readonly DispatcherTimer _historySaveTimer = new() { Interval = TimeSpan.FromSeconds(3) };
     private readonly DispatcherTimer _sidePanelHideTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private static readonly Duration SidePanelSlideDuration = new(TimeSpan.FromMilliseconds(120));
 
@@ -93,14 +105,25 @@ public partial class MainWindow : Window
 
         // かかった時間の記録（設定ファイルの "WriteTimingLog": true のときだけ書く）
         _timingLog = _settings.CreateTimingLog();
-        _fileBrowser = new FileBrowserPanel(_settings, _timingLog);
+        // 履歴は設定ファイルの隣に置く（テスト用の設定ならテスト用の場所になる）
+        _history = ReadingHistory.Load(Path.Combine(Path.GetDirectoryName(_settings.FilePath)!, "history.json"));
+        _historySaveTimer.Tick += (_, _) => { _historySaveTimer.Stop(); _history.Save(); };
+        _fileBrowser = new FileBrowserPanel(_settings, _history, _timingLog);
         _fileBrowser.OpenRequested += (path, siblings) => OpenPath(path, siblings);
+        _fileBrowser.IsOpenFile = IsOpenFile;
+        _fileBrowser.ReleaseFileAsync = ReleaseFileAsync;
+        _fileBrowser.FileDeleted += OnFileDeleted;
         AddSidePanel(_fileBrowser);
         SelectSidePanel(_sidePanels[0]);
         _sidePanelHideTimer.Tick += SidePanelHideTimer_Tick;
         AddRightPanel(_imageInfo);
         _rightPanelHideTimer.Tick += RightPanelHideTimer_Tick;
         _statusBarHideTimer.Tick += StatusBarHideTimer_Tick;
+        _pageSliderTimer.Tick += (_, _) => { _pageSliderTimer.Stop(); ShowSliderPage(); };
+        PageSlider.AddHandler(System.Windows.Controls.Primitives.Thumb.DragStartedEvent,
+            new System.Windows.Controls.Primitives.DragStartedEventHandler((_, _) => _pageSliderDragging = true));
+        PageSlider.AddHandler(System.Windows.Controls.Primitives.Thumb.DragCompletedEvent,
+            new System.Windows.Controls.Primitives.DragCompletedEventHandler((_, _) => PageSlider_DragCompleted()));
         _titleBarHideTimer.Tick += TitleBarHideTimer_Tick;
         TitleIcon.Source = AppIcon.CreateImage(16);
         Viewport.ContextMenu = CreateViewportMenu();
@@ -114,6 +137,10 @@ public partial class MainWindow : Window
         if (options.OpenPath is { } openPath)
         {
             Loaded += (_, _) => OpenPath(openPath);
+        }
+        else
+        {
+            Loaded += (_, _) => StartWithoutFile();
         }
     }
 
@@ -234,15 +261,25 @@ public partial class MainWindow : Window
         if (version != _openVersion)
         {
             _timingLog.Write("開く", $"{openDetail} 結果=中止(別のファイルを開いたため)", path);
-            DisposeInBackground(source);
+            _ = DisposeInBackground(source);
             return;
         }
 
         if (source.Count == 0)
         {
-            DisposeInBackground(source);
+            _ = DisposeInBackground(source);
             StatusText.Text = $"画像が見つかりません: {name}";
             return;
+        }
+
+        // 履歴にあれば前回読んでいたページから（画像ファイルを指定して開いたときは、その画像から）
+        var (historyKey, historyKind) = HistoryKeyOf(source, path);
+        int resumedFrom = -1;
+        if (historyKey != null && _settings.KeepHistory && (Directory.Exists(path) || PageSource.IsArchive(path))
+            && _history.Find(historyKey) is { } previous)
+        {
+            start = ReadingHistory.ResumeIndex(previous, source.Count, source.GetName);
+            if (start > 0) resumedFrom = start;
         }
 
         CloseCurrent();
@@ -253,7 +290,17 @@ public partial class MainWindow : Window
         UpdateTitle(source.DisplayName);
         HintText.Visibility = Visibility.Collapsed;
         long showStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        _historyKey = _settings.KeepHistory ? historyKey : null;
         await ShowPages(start, backward: false);
+        if (_historyKey != null && ReferenceEquals(_source, source))
+        {
+            int shown = _shown.Length > 0 ? _shown.Min() : start;
+            _history.RecordOpen(_historyKey, historyKind, shown, source.GetName(shown), source.Count, DateTime.UtcNow);
+            _history.Save();
+            _fileBrowser.OnHistoryChanged();
+        }
+        if (resumedFrom > 0 && ReferenceEquals(_source, source))
+            StatusText.Text = $"前回の続き（{resumedFrom + 1} 枚目）から表示しています    {StatusText.Text}";
         if (_timingLog.Enabled)
         {
             _timingLog.Write("開く",
@@ -262,17 +309,126 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>履歴に残すときのキー：圧縮ファイルならそのパス、フォルダならフォルダのパス（画像以外を 1 つだけ開いたときは残さない）</summary>
+    private static (string? Key, HistoryKind Kind) HistoryKeyOf(IPageSource source, string openedPath) => source switch
+    {
+        ArchivePageSource archive => (archive.SourcePath, HistoryKind.Archive),
+        FolderPageSource folder when Directory.Exists(openedPath) || ImageLoader.IsImage(openedPath)
+            => (Path.TrimEndingDirectorySeparator(folder.SourcePath), HistoryKind.Folder),
+        _ => (null, HistoryKind.Folder),
+    };
+
+    /// <summary>見ているページを履歴に記録する（保存は少し後でまとめて）</summary>
+    private void RememberPosition()
+    {
+        if (_historyKey == null || _source == null || _shown.Length == 0) return;
+        int page = _shown.Min();
+        _history.RecordPosition(_historyKey, page, _source.GetName(page), _source.Count);
+        if (_history.IsDirty)
+        {
+            _historySaveTimer.Stop();
+            _historySaveTimer.Start();
+        }
+    }
+
+    /// <summary>
+    /// 何も指定せずに起動したとき：履歴があれば左のパネルに履歴を出す。
+    /// 設定で選んでいれば、一番新しいものを前回のページから開く（見つからなければ履歴を出す）。
+    /// </summary>
+    private async void StartWithoutFile()
+    {
+        if (!_settings.KeepHistory || _history.Entries.Count == 0) return;
+        var latest = _history.Entries[0];
+        if (_settings.OpenLastOnStartup)
+        {
+            // ネットワークドライブが切れていると確かめるのに時間がかかるので、画面を固めないよう別スレッドで
+            bool exists = await Task.Run(() => latest.Kind == HistoryKind.Archive ? File.Exists(latest.Path) : Directory.Exists(latest.Path));
+            if (exists && _source == null)
+            {
+                OpenPath(latest.Path);
+                return;
+            }
+        }
+        if (_source != null) return; // 待つあいだにドラッグ＆ドロップなどで開かれた
+        _fileBrowser.ShowHistory();
+        ShowSidePanel();
+    }
+
     /// <summary>表示中の画像の束を閉じる。読み込み中のページは中止し、閉じ終わるのは待たない。</summary>
     private void CloseCurrent()
     {
+        _historyKey = null;
         _cache?.Dispose();
         _cache = null;
-        if (_source != null) DisposeInBackground(_source);
+        if (_source != null) _closing = DisposeInBackground(_source);
         _source = null;
     }
 
+    // 最後に閉じた画像の束の片付け（ファイルを削除する前に、閉じ終わるのを待つため）
+    private Task _closing = Task.CompletedTask;
+
+    // ---------------------------------------------------------------
+    // フォルダの一覧からの削除
+    // ---------------------------------------------------------------
+
+    /// <summary>そのファイルを表示しているか（開いている圧縮ファイル、または表示中の画像）</summary>
+    private bool IsOpenFile(string path) => _source switch
+    {
+        ArchivePageSource archive => SamePath(archive.SourcePath, path),
+        FolderPageSource folder => _shown.Any(i => i < folder.Count && SamePath(folder.GetPath(i), path)),
+        _ => false,
+    };
+
+    private static bool SamePath(string a, string b) => string.Equals(
+        Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>削除する前に、表示中の圧縮ファイルなら閉じて、閉じ終わるまで待つ（開いたままだと消せない）</summary>
+    private async Task ReleaseFileAsync(string path)
+    {
+        if (_source is not ArchivePageSource archive || !SamePath(archive.SourcePath, path)) return;
+        _historySaveTimer.Stop();
+        _history.Save();
+        ShowNothing();
+        await _closing;
+    }
+
+    /// <summary>
+    /// ファイルをごみ箱へ移したあと。表示中のフォルダの画像なら、フォルダを開き直す
+    /// （消した画像を表示していたら次の画像、なければ前の画像から。どちらもなければ何も表示しない）。
+    /// </summary>
+    private void OnFileDeleted(string path)
+    {
+        if (_source is not FolderPageSource folder) return;
+        int deleted = folder.IndexOf(path);
+        if (deleted < 0) return;
+        int target = FileDeletion.IndexToShowAfterDelete(deleted, _shown.Length > 0 ? _shown.Min() : 0, folder.Count);
+        if (target < 0)
+        {
+            ShowNothing();
+            return;
+        }
+        OpenPath(folder.GetPath(target));
+    }
+
+    /// <summary>表示中のものを閉じて、何も開いていない状態に戻す</summary>
+    private void ShowNothing()
+    {
+        CloseCurrent();
+        _loadVersion++; // 読み込み中のページは捨てる
+        _shown = Array.Empty<int>();
+        _shownBitmaps = Array.Empty<BitmapSource>();
+        _pageError = null;
+        _siblingArchives = null;
+        ApplyLayout();
+        UpdateImageInfo();
+        UpdateTitle(null);
+        HintText.Visibility = Visibility.Visible;
+        StatusText.Text = "";
+        UpdatePageBar();
+    }
+
     // 圧縮ファイルの Dispose は読み出し中のページの中止を待つことがあるので、UI スレッドを止めないよう別スレッドで行う
-    private static void DisposeInBackground(IPageSource source) =>
+    private static Task DisposeInBackground(IPageSource source) =>
         Task.Run(() =>
         {
             try { source.Dispose(); }
@@ -367,8 +523,10 @@ public partial class MainWindow : Window
 
             _shown = pages;
             _shownBitmaps = bitmaps;
+            RememberPosition();
             UpdateBrowserCurrent();
             UpdateImageInfo();
+            UpdatePageBar();
         }
         catch (Exception ex)
         {
@@ -378,8 +536,10 @@ public partial class MainWindow : Window
             _shown = new[] { index };
             _shownBitmaps = Array.Empty<BitmapSource>();
             _pageError = ex.Message;
+            RememberPosition();
             UpdateBrowserCurrent();
             UpdateImageInfo();
+            UpdatePageBar();
             ApplyLayout();
             UpdateStatus();
             cache.SetVisible(index, index);
@@ -489,6 +649,7 @@ public partial class MainWindow : Window
     {
         _settings.RightToLeft = !_settings.RightToLeft;
         _settings.Save();
+        UpdatePageBar();
         ApplyLayout();
         ApplyZoomMode();
         UpdateStatus();
@@ -839,6 +1000,8 @@ public partial class MainWindow : Window
         double x = position.X;
         UpdateStatusBarHover(position, root);
         UpdateTitleBarHover(position, root);
+        // ページのスライダーを操作しているときは、端へ動かしても左右のパネルを出さない
+        if (PageBarRules.HoldsEdgePanels(PageBar.IsVisible, PageBar.IsMouseOver, _pageSliderDragging)) return;
         if (!_sidePanelOpen && x <= SidePanelOpenDistance) ShowSidePanel();
         if (!_rightPanelOpen && x >= root.ActualWidth - RightPanelOpenDistance) ShowRightPanel();
     }
@@ -1147,12 +1310,75 @@ public partial class MainWindow : Window
     // ステータスバー（通常・全画面で別々に表示・非表示を覚える。非表示でも下端にマウスが近づくと出す）
     // ---------------------------------------------------------------
 
-    private void UpdateStatusBarVisibility() =>
-        // 隠すときは Hidden にして高さを残す（下端に近いかを、ステータスバーの高さで測るため）
+    private void UpdateStatusBarVisibility()
+    {
+        // 隠すときは Hidden にして高さを残す（下端に近いかを、ステータスバーとスライダーの高さで測るため）
         StatusBar.Visibility = StatusBarRules.IsVisible(_settings, IsFullScreen, _statusBarHover) ? Visibility.Visible : Visibility.Hidden;
+        PageBar.Visibility = PageBarRules.IsVisible(_source?.Count ?? 0, _statusBarHover, _pageSliderDragging) ? Visibility.Visible : Visibility.Hidden;
+    }
 
+    // ステータスバーが常に表示されていても、スライダーは下端に近づいたときだけ出す
     private bool IsMouseNearBottom(Point p, FrameworkElement root) =>
-        StatusBarRules.IsNearBottom(p.X, p.Y, root.ActualWidth, root.ActualHeight, StatusBar.ActualHeight);
+        StatusBarRules.IsNearBottom(p.X, p.Y, root.ActualWidth, root.ActualHeight, StatusBar.ActualHeight + PageBar.ActualHeight);
+
+    // ---------------------------------------------------------------
+    // ページのスライダー（端から端まで一気にページを移る）
+    // ---------------------------------------------------------------
+
+    /// <summary>スライダーを、表示中のページに合わせる（つまみを動かしている間は動かさない）</summary>
+    private void UpdatePageBar()
+    {
+        int count = _source?.Count ?? 0;
+        // 右綴じなら、右端が最初のページ（本と同じ向き）
+        PageSlider.IsDirectionReversed = _settings.RightToLeft;
+        if (!_pageSliderDragging && count > 0 && _shown.Length > 0)
+        {
+            _pageSliderUpdating = true;
+            PageSlider.Maximum = Math.Max(0, count - 1);
+            PageSlider.Value = _shown.Min();
+            _pageSliderUpdating = false;
+            PageBarText.Text = PageBarRules.Label(_shown.Min(), _shown.Length, count);
+        }
+        else if (count == 0)
+        {
+            PageBarText.Text = "";
+        }
+        UpdateStatusBarVisibility();
+    }
+
+    private void PageSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_pageSliderUpdating || _source == null) return;
+        int target = PageBarRules.ToIndex(e.NewValue, _source.Count);
+        PageBarText.Text = PageBarRules.Label(target, 1, _source.Count);
+        if (_pageSliderDragging)
+        {
+            // 動かしている間は間引く。止まったら（または離したら）表示する
+            if (!_pageSliderTimer.IsEnabled) _pageSliderTimer.Start();
+        }
+        else
+        {
+            ShowSliderPage(); // クリックで飛んだとき
+        }
+    }
+
+    private void PageSlider_DragCompleted()
+    {
+        _pageSliderDragging = false;
+        _pageSliderTimer.Stop();
+        ShowSliderPage();
+        // 下端から離れたところで離したら、少し待って隠す
+        if (_statusBarHover && !_statusBarHideTimer.IsEnabled) _statusBarHideTimer.Start();
+        UpdateStatusBarVisibility();
+    }
+
+    private void ShowSliderPage()
+    {
+        if (_source == null) return;
+        int target = PageBarRules.ToIndex(PageSlider.Value, _source.Count);
+        if (_shown.Length > 0 && _shown.Min() == target) return;
+        _ = ShowPages(target, backward: false);
+    }
 
     private void UpdateStatusBarHover(Point p, FrameworkElement root)
     {
@@ -1172,6 +1398,7 @@ public partial class MainWindow : Window
     private void StatusBarHideTimer_Tick(object? sender, EventArgs e)
     {
         _statusBarHideTimer.Stop();
+        if (_pageSliderDragging) return; // つまみを動かしている間は隠さない（離したときに改めて待つ）
         // 待つあいだに下端へ戻っていたら隠さない
         if (Content is FrameworkElement root && IsActive && IsMouseNearBottom(Mouse.GetPosition(root), root)) return;
         _statusBarHover = false;
@@ -1201,5 +1428,7 @@ public partial class MainWindow : Window
     {
         // 読み込み中のページは中止する。閉じ終わるのは待たない（アプリの終了と一緒に片付く）
         CloseCurrent();
+        _historySaveTimer.Stop();
+        _history.Save();
     }
 }

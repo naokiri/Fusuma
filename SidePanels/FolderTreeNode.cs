@@ -10,6 +10,7 @@ public enum FolderTreeNodeKind
     QuickAccessRoot,
     QuickAccessFolder,
     FavoritesRoot,
+    HistoryRoot,
     PcRoot,
     Drive,
     Folder,
@@ -56,6 +57,7 @@ public sealed class FolderTreeNode : INotifyPropertyChanged
     {
         FolderTreeNodeKind.QuickAccessRoot => "", // 星
         FolderTreeNodeKind.FavoritesRoot => "",   // ハート
+        FolderTreeNodeKind.HistoryRoot => "\uE81C",     // 履歴（時計）
         FolderTreeNodeKind.PcRoot => "",          // PC
         FolderTreeNodeKind.Drive => "",           // ドライブ
         FolderTreeNodeKind.Placeholder => "",

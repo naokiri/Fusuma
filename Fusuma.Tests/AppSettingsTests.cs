@@ -41,6 +41,8 @@ public sealed class AppSettingsTests : IDisposable
         s.BrowserFilterCaseSensitive = true;
         s.ShowStatusBar = false;
         s.ShowTitleBar = false;
+        s.KeepHistory = false;
+        s.OpenLastOnStartup = true;
         s.ShowStatusBarInFullScreen = true;
         s.BrowserTreeAnchor = @"E:\books";
         s.Window = new WindowPlacementSetting { Left = -1500, Top = 30, Width = 1200, Height = 800, Maximized = true };
@@ -52,6 +54,8 @@ public sealed class AppSettingsTests : IDisposable
         Assert.True(again.BrowserFilterCaseSensitive);
         Assert.False(again.ShowStatusBar);
         Assert.False(again.ShowTitleBar);
+        Assert.False(again.KeepHistory);
+        Assert.True(again.OpenLastOnStartup);
         Assert.True(again.ShowStatusBarInFullScreen);
         Assert.Equal(@"E:\books", again.BrowserTreeAnchor);
         Assert.NotNull(again.Window);

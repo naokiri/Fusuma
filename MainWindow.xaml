@@ -89,6 +89,64 @@
                 </Trigger>
             </Style.Triggers>
         </Style>
+        <!-- ページのスライダー：暗い画面に合わせた細い線と丸いつまみ。読んだ側（最初のページからつまみまで）をアイコンの藍色で塗る -->
+        <Style x:Key="PageSliderRepeat" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="IsTabStop" Value="False" />
+            <Setter Property="OverridesDefaultStyle" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RepeatButton">
+                        <!-- 押せる範囲は高さいっぱい、見える線は細く -->
+                        <Grid Background="Transparent">
+                            <Border Height="4" CornerRadius="2" Background="{TemplateBinding Background}" VerticalAlignment="Center" />
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PageSliderThumb" TargetType="Thumb">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="OverridesDefaultStyle" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Ellipse x:Name="Knob" Width="14" Height="14" Fill="#D8D8D8" Stroke="#20000000" StrokeThickness="1" />
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Knob" Property="Fill" Value="#FFFFFF" />
+                            </Trigger>
+                            <Trigger Property="IsDragging" Value="True">
+                                <Setter TargetName="Knob" Property="Fill" Value="#FFFFFF" />
+                                <Setter TargetName="Knob" Property="Width" Value="16" />
+                                <Setter TargetName="Knob" Property="Height" Value="16" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="PageSliderStyle" TargetType="Slider">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="OverridesDefaultStyle" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Track x:Name="PART_Track" Height="22" IsDirectionReversed="{TemplateBinding IsDirectionReversed}">
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Style="{StaticResource PageSliderRepeat}" Background="#5B7BC0" Command="Slider.DecreaseLarge" />
+                            </Track.DecreaseRepeatButton>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Style="{StaticResource PageSliderRepeat}" Background="#4A4A4A" Command="Slider.IncreaseLarge" />
+                            </Track.IncreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Style="{StaticResource PageSliderThumb}" />
+                            </Track.Thumb>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
     <!-- 最大化したときは、画面の外へはみ出した分だけ Margin を入れる（コードで設定） -->
     <Grid x:Name="RootGrid">
@@ -185,14 +243,47 @@
                    VerticalAlignment="Center"
                    IsHitTestVisible="False" />
 
-        <Border x:Name="StatusBar"
-                VerticalAlignment="Bottom"
-                Visibility="Hidden"
-                Background="#B0000000"
-                Padding="10,4"
-                IsHitTestVisible="False">
-            <TextBlock x:Name="StatusText" Foreground="#DDDDDD" TextTrimming="CharacterEllipsis" />
-        </Border>
+        <!-- 下端：ページを選ぶスライダー（マウスが近づいたときだけ出す）と、ステータスバー -->
+        <StackPanel VerticalAlignment="Bottom">
+            <!-- スライダーの上でもホイールでめくれるようにする -->
+            <Border x:Name="PageBar"
+                    PreviewMouseWheel="Viewport_MouseWheel"
+                    Visibility="Hidden"
+                    Background="#B0000000"
+                    Padding="10,2,10,0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <!-- キーボードの操作（← → など）を奪わないよう、フォーカスを受けない -->
+                    <Slider x:Name="PageSlider"
+                            Grid.Column="0"
+                            Style="{StaticResource PageSliderStyle}"
+                            Minimum="0"
+                            SmallChange="1"
+                            LargeChange="10"
+                            IsMoveToPointEnabled="True"
+                            Focusable="False"
+                            VerticalAlignment="Center"
+                            ValueChanged="PageSlider_ValueChanged" />
+                    <TextBlock x:Name="PageBarText"
+                               Grid.Column="1"
+                               Foreground="#DDDDDD"
+                               MinWidth="90"
+                               TextAlignment="Right"
+                               VerticalAlignment="Center"
+                               Margin="10,0,0,0" />
+                </Grid>
+            </Border>
+            <Border x:Name="StatusBar"
+                    Visibility="Hidden"
+                    Background="#B0000000"
+                    Padding="10,4"
+                    IsHitTestVisible="False">
+                <TextBlock x:Name="StatusText" Foreground="#DDDDDD" TextTrimming="CharacterEllipsis" />
+            </Border>
+        </StackPanel>
 
         <!-- サイドパネル。左の列で機能を選び、右に選んだ機能の中身を出す。画像の上に重ねて表示する -->
         <Grid x:Name="SidePanelHost"

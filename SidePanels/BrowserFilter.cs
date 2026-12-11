@@ -20,7 +20,8 @@ public static class BrowserFilter
     /// <summary>
     /// 名前の中で括弧に囲まれた文字列を、出てきた順に返す（作者名・サークル名などで似たファイルを探すため）。
     /// 前後の空白は除き、空のものと同じもの（大文字小文字は区別しない）は除く。拡張子は見ない。
-    /// 括弧の中に括弧があれば、外側の中身全体の次に内側の中身も取り出す（"[foo (bar)]" → "foo (bar)"、"bar"）。
+    /// 括弧の中に括弧があれば、外側は内側の括弧の部分を除いた残りを、その次に内側の中身を取り出す
+    /// （"[foo (bar)]" → "foo"、"bar"）。内側を除くと何も残らなければ、外側は出さない（"[(z)]" → "z"）。
     /// 閉じていない括弧は無視する。
     /// </summary>
     public static List<string> BracketedParts(string fileName)
@@ -35,25 +36,56 @@ public static class BrowserFilter
         int i = 0;
         while (i < name.Length)
         {
-            int kind = Array.FindIndex(Brackets, b => b.Open == name[i]);
-            if (kind < 0) { i++; continue; }
-
-            // 同じ種類の括弧の入れ子を数えて、対応する閉じ括弧を探す
-            var (open, close) = Brackets[kind];
-            int depth = 0, end = -1;
-            for (int j = i; j < name.Length; j++)
-            {
-                if (name[j] == open) depth++;
-                else if (name[j] == close && --depth == 0) { end = j; break; }
-            }
+            int end = MatchingClose(name, i);
             if (end < 0) { i++; continue; }
 
             string inner = name[(i + 1)..end].Trim();
-            if (inner.Length > 0 && !parts.Contains(inner, StringComparer.OrdinalIgnoreCase)) parts.Add(inner);
+            // 外側は、中にある括弧の部分を除いた残り（"foo (bar)" → "foo"）
+            string outer = RemoveBracketed(inner);
+            if (outer.Length > 0 && !parts.Contains(outer, StringComparer.OrdinalIgnoreCase)) parts.Add(outer);
             // 中にある括弧も取り出す
             CollectBracketedParts(inner, parts);
             i = end + 1;
         }
+    }
+
+    /// <summary>閉じている括弧とその中身を除き、空白をまとめて前後を詰める（"a (b) c [d]" → "a c"）</summary>
+    public static string RemoveBracketed(string text)
+    {
+        var result = new System.Text.StringBuilder();
+        int i = 0;
+        while (i < text.Length)
+        {
+            int end = MatchingClose(text, i);
+            if (end < 0)
+            {
+                result.Append(text[i]);
+                i++;
+                continue;
+            }
+            // 括弧を除いた跡が単語をくっつけないよう、空白を 1 つ置く（後でまとめる）
+            result.Append(' ');
+            i = end + 1;
+        }
+        return string.Join(' ', result.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>
+    /// text[start] が開き括弧なら、対応する閉じ括弧の位置（同じ種類の括弧の入れ子を数える）。
+    /// 開き括弧でない・閉じていなければ -1
+    /// </summary>
+    private static int MatchingClose(string text, int start)
+    {
+        int kind = Array.FindIndex(Brackets, b => b.Open == text[start]);
+        if (kind < 0) return -1;
+        var (open, close) = Brackets[kind];
+        int depth = 0;
+        for (int j = start; j < text.Length; j++)
+        {
+            if (text[j] == open) depth++;
+            else if (text[j] == close && --depth == 0) return j;
+        }
+        return -1;
     }
 
     /// <summary>名前が text を含む項目だけを、元の順のまま返す。絞り込まないときは元の一覧そのもの。</summary>

@@ -70,6 +70,12 @@ public sealed class AppSettings
     /// <summary>全画面でステータスバーを常に表示するか（false でも、マウスが下端に近づくと出す）</summary>
     public bool ShowStatusBarInFullScreen { get; set; }
 
+    /// <summary>開いた圧縮ファイル・フォルダの履歴と、読んでいたページを残すか（history.json に保存する）</summary>
+    public bool KeepHistory { get; set; } = true;
+
+    /// <summary>何も指定せずに起動したとき、履歴の一番新しいものを前回のページから開くか（false なら履歴の一覧を出す）</summary>
+    public bool OpenLastOnStartup { get; set; }
+
     /// <summary>フォルダの一覧で最後に表示していたフォルダ（次に起動したとき、何も開いていなければここを表示する）</summary>
     public string? BrowserFolder { get; set; }
 

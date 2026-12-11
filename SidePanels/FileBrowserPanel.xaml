@@ -277,6 +277,10 @@
                                                    TextAlignment="Center" TextWrapping="Wrap"
                                                    TextTrimming="CharacterEllipsis"
                                                    Height="32" Margin="0,4,0,0" />
+                                        <!-- 履歴の、読んでいた位置と最後に開いた日時 -->
+                                        <TextBlock Text="{Binding Caption}" Foreground="#9A9A9A" FontSize="11"
+                                                   TextAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"
+                                                   Visibility="{Binding HasCaption, Converter={StaticResource BoolToVisibility}}" />
                                     </StackPanel>
                                 </Button>
                             </DataTemplate>

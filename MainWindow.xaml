@@ -288,9 +288,7 @@
         <!-- サイドパネル。左の列で機能を選び、右に選んだ機能の中身を出す。画像の上に重ねて表示する -->
         <Grid x:Name="SidePanelHost"
               HorizontalAlignment="Left"
-              Visibility="Collapsed"
-              MouseEnter="SidePanelHost_MouseEnter"
-              MouseLeave="SidePanelHost_MouseLeave">
+              Visibility="Collapsed">
             <Grid.RenderTransform>
                 <TranslateTransform x:Name="SidePanelSlide" X="-2000" />
             </Grid.RenderTransform>
@@ -301,7 +299,7 @@
             <Border Grid.Column="0" Background="#FF161616">
                 <StackPanel x:Name="ActivityBar" Margin="0,6,0,0" />
             </Border>
-            <Border Grid.Column="1" Background="#FF202022" BorderBrush="#3A3A3A" BorderThickness="0,0,1,0">
+            <Border x:Name="SidePanelContentBorder" Grid.Column="1" Background="#FF202022" BorderBrush="#3A3A3A" BorderThickness="0,0,1,0">
                 <ContentControl x:Name="SidePanelContent" Focusable="False" />
             </Border>
         </Grid>
@@ -312,9 +310,7 @@
         -->
         <Grid x:Name="RightPanelHost"
               HorizontalAlignment="Right"
-              Visibility="Collapsed"
-              MouseEnter="RightPanelHost_MouseEnter"
-              MouseLeave="RightPanelHost_MouseLeave">
+              Visibility="Collapsed">
             <Grid.RenderTransform>
                 <TranslateTransform x:Name="RightPanelSlide" X="2000" />
             </Grid.RenderTransform>

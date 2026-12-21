@@ -3,9 +3,9 @@ using System.Windows;
 namespace Fusuma;
 
 /// <summary>
-/// 左端から出てくるサイドパネルに表示する機能の 1 つ。
-/// 新しい機能を足すときは、これを実装したクラスを MainWindow のパネル一覧に加える。
-/// 左端の縦の列に、Glyph のアイコンが並び、選んだ機能の View がその右に表示される。
+/// 左右の端から出てくるパネル（EdgePanel）に表示する機能の 1 つ。
+/// 新しい機能を足すときは、これを実装したクラスを、MainWindow のコンストラクタで左か右の EdgePanel に加える（Add）。
+/// 端の縦の列に Glyph のアイコンが並び、選んだ機能の View がその隣に表示される。
 /// </summary>
 public interface ISidePanel
 {

@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -51,41 +50,16 @@ public partial class MainWindow : Window
 
     private WindowState _stateBeforeFullScreen;
 
-    // 左端から出てくるサイドパネル。機能を増やすときは _sidePanels に加える
     private readonly FileBrowserPanel _fileBrowser;
-    private readonly TimingLog _timingLog;
-    private readonly List<ISidePanel> _sidePanels = new();
-    private readonly Dictionary<ISidePanel, Button> _sidePanelButtons = new();
-    private ISidePanel? _activeSidePanel;
-
-    // 右端から出てくるパネル（画像の情報など）。近付くとアイコンだけを出し、アイコンを押すと中身を出す
     private readonly ImageInfoPanel _imageInfo = new();
-    private readonly Dictionary<ISidePanel, Button> _rightPanelButtons = new();
-    private ISidePanel? _activeRightPanel;
-    private bool _rightPanelOpen;
-    private readonly DispatcherTimer _rightPanelHideTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
-    private bool _sidePanelOpen;
-    // ステータスバー：マウスが下端に近いあいだは、非表示の設定でも出す。離れたら少し待ってから隠す
-    private bool _statusBarHover;
+    private readonly TimingLog _timingLog;
 
-    // ページのスライダー：つまみを動かしている間か、プログラムから値を変えている間か
-    private bool _pageSliderDragging;
-    private bool _pageSliderUpdating;
-    // つまみを動かしている間は、少しずつ間引いてページを表示する（全部のページを読み込まないように）
-    private readonly DispatcherTimer _pageSliderTimer = new() { Interval = TimeSpan.FromMilliseconds(80) };
-    private readonly DispatcherTimer _statusBarHideTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
-    // タイトルバー：非表示の設定でも、マウスが上端に近いあいだは重ねて出す。
-    // 出しているあいだその範囲は Windows のタイトルバーの扱いになり、マウスの動きが届かなくなるので、カーソルの位置を少しおきに見て隠す
-    private bool _titleBarHover;
-    private readonly DispatcherTimer _titleBarHideTimer = new() { Interval = TimeSpan.FromMilliseconds(400) };
     // 開いた圧縮ファイル・フォルダの履歴と、読んでいたページ
     private readonly ReadingHistory _history;
     // 表示中のものの履歴のキー（履歴を残さないもの・設定なら null）
     private string? _historyKey;
     // めくるたびには書かず、めくり終えて少したったら保存する
     private readonly DispatcherTimer _historySaveTimer = new() { Interval = TimeSpan.FromSeconds(3) };
-    private readonly DispatcherTimer _sidePanelHideTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
-    private static readonly Duration SidePanelSlideDuration = new(TimeSpan.FromMilliseconds(120));
 
     public MainWindow()
     {
@@ -113,18 +87,12 @@ public partial class MainWindow : Window
         _fileBrowser.IsOpenFile = IsOpenFile;
         _fileBrowser.ReleaseFileAsync = ReleaseFileAsync;
         _fileBrowser.FileDeleted += OnFileDeleted;
-        AddSidePanel(_fileBrowser);
-        SelectSidePanel(_sidePanels[0]);
-        _sidePanelHideTimer.Tick += SidePanelHideTimer_Tick;
-        AddRightPanel(_imageInfo);
-        _rightPanelHideTimer.Tick += RightPanelHideTimer_Tick;
-        _statusBarHideTimer.Tick += StatusBarHideTimer_Tick;
-        _pageSliderTimer.Tick += (_, _) => { _pageSliderTimer.Stop(); ShowSliderPage(); };
-        PageSlider.AddHandler(System.Windows.Controls.Primitives.Thumb.DragStartedEvent,
-            new System.Windows.Controls.Primitives.DragStartedEventHandler((_, _) => _pageSliderDragging = true));
-        PageSlider.AddHandler(System.Windows.Controls.Primitives.Thumb.DragCompletedEvent,
-            new System.Windows.Controls.Primitives.DragCompletedEventHandler((_, _) => PageSlider_DragCompleted()));
-        _titleBarHideTimer.Tick += TitleBarHideTimer_Tick;
+        _leftPanel = CreateEdgePanel(EdgeSide.Left);
+        _leftPanel.Add(_fileBrowser);
+        _leftPanel.Select(_fileBrowser);
+        _rightPanel = CreateEdgePanel(EdgeSide.Right);
+        _rightPanel.Add(_imageInfo);
+        InitializeBars();
         TitleIcon.Source = AppIcon.CreateImage(16);
         Viewport.ContextMenu = CreateViewportMenu();
         UpdateStatusBarVisibility();
@@ -351,7 +319,7 @@ public partial class MainWindow : Window
             }
         }
         _fileBrowser.ShowHistory();
-        ShowSidePanel();
+        _leftPanel.Show();
     }
 
     /// <summary>表示中の画像の束を閉じる。読み込み中のページは中止し、閉じ終わるのは待たない。</summary>
@@ -928,225 +896,6 @@ public partial class MainWindow : Window
     }
 
     // ---------------------------------------------------------------
-    // サイドパネル（左端にマウスを近付けると出てきて、離れると隠れる）
-    // ---------------------------------------------------------------
-
-    /// <summary>サイドパネルに機能を加え、左の列にそのボタンを並べる。</summary>
-    private void AddSidePanel(ISidePanel panel)
-    {
-        var button = new Button
-        {
-            Style = (Style)FindResource("ActivityButton"),
-            Content = panel.Glyph,
-            ToolTip = panel.Title,
-        };
-        button.Click += (_, _) => SelectSidePanel(panel);
-        _sidePanels.Add(panel);
-        _sidePanelButtons[panel] = button;
-        ActivityBar.Children.Add(button);
-    }
-
-    private void SelectSidePanel(ISidePanel panel)
-    {
-        _activeSidePanel = panel;
-        SidePanelContent.Content = panel.View;
-        foreach (var (p, button) in _sidePanelButtons)
-        {
-            bool selected = p == panel;
-            button.BorderBrush = selected ? new SolidColorBrush(Color.FromRgb(0x4A, 0x8F, 0xD9)) : Brushes.Transparent;
-            button.Foreground = selected ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A));
-        }
-        if (_sidePanelOpen) panel.OnShown();
-    }
-
-    private void ShowSidePanel()
-    {
-        _sidePanelHideTimer.Stop();
-        if (_sidePanelOpen) return;
-        _sidePanelOpen = true;
-        var animation = new DoubleAnimation(0, SidePanelSlideDuration)
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        if (SidePanelHost.Visibility != Visibility.Visible)
-        {
-            // 隠れていたときは、パネルの幅だけ左から出てくる（幅は中の機能によって変わる）
-            SidePanelHost.Visibility = Visibility.Visible;
-            SidePanelHost.UpdateLayout();
-            animation.From = -SidePanelHost.ActualWidth;
-        }
-        SidePanelSlide.BeginAnimation(TranslateTransform.XProperty, animation);
-        _activeSidePanel?.OnShown();
-    }
-
-    private void HideSidePanel()
-    {
-        if (!_sidePanelOpen) return;
-        _sidePanelOpen = false;
-        // 絞り込みの入力欄にキーが残っていると、隠れた後にキーで画像を操作できないので、ウィンドウに戻す
-        if (SidePanelHost.IsKeyboardFocusWithin) Focus();
-        double width = SidePanelHost.ActualWidth > 0 ? SidePanelHost.ActualWidth : 384;
-        var animation = new DoubleAnimation(-width, SidePanelSlideDuration)
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
-        };
-        animation.Completed += (_, _) =>
-        {
-            // 隠し終わったら描画もしない（その間にもう一度出てきていたらそのまま）
-            if (!_sidePanelOpen) SidePanelHost.Visibility = Visibility.Collapsed;
-        };
-        SidePanelSlide.BeginAnimation(TranslateTransform.XProperty, animation);
-    }
-
-    /// <summary>
-    /// マウスがウィンドウの左端からこの幅（機能のアイコンの列の 2 倍）以内に入ったら、サイドパネルを出す。
-    /// 透明な帯を置く方法だと、その帯の上でホイールでのめくりや画像のドラッグができなくなるので、
-    /// ウィンドウ全体でマウスの位置を見て判定する。
-    /// </summary>
-    private double SidePanelOpenDistance => SidePanelHost.ColumnDefinitions[0].Width.Value * 2;
-
-    private void Window_PreviewMouseMove(object sender, MouseEventArgs e)
-    {
-        // 画像をドラッグで動かしている途中は出さない
-        if (_isPanning) return;
-        // ウィンドウの枠を除いた、中身の範囲で測る
-        if (Content is not FrameworkElement root) return;
-        var position = e.GetPosition(root);
-        double x = position.X;
-        UpdateStatusBarHover(position, root);
-        UpdateTitleBarHover(position, root);
-        // ページのスライダーを操作しているときは、端へ動かしても左右のパネルを出さない
-        if (PageBarRules.HoldsEdgePanels(PageBar.IsVisible, PageBar.IsMouseOver, _pageSliderDragging)) return;
-        if (!_sidePanelOpen && x <= SidePanelOpenDistance) ShowSidePanel();
-        if (!_rightPanelOpen && x >= root.ActualWidth - RightPanelOpenDistance) ShowRightPanel();
-    }
-
-    private void SidePanelHost_MouseEnter(object sender, MouseEventArgs e) => _sidePanelHideTimer.Stop();
-
-    // マウスが少しはみ出しただけで隠れないよう、少し待ってから隠す
-    private void SidePanelHost_MouseLeave(object sender, MouseEventArgs e) => _sidePanelHideTimer.Start();
-
-    private void SidePanelHideTimer_Tick(object? sender, EventArgs e)
-    {
-        _sidePanelHideTimer.Stop();
-        // パネル内のスクロールバーをつまんだまま外に出た場合などは、離すまで隠さない
-        // 右クリックメニューを開いているあいだも隠さない（メニューはパネルの外の別ウィンドウなので、マウスが離れたように見える）
-        if (SidePanelHost.IsMouseOver || _activeSidePanel?.HoldOpen == true
-            || Mouse.Captured is DependencyObject captured && SidePanelHost.IsAncestorOf(captured))
-        {
-            _sidePanelHideTimer.Start();
-            return;
-        }
-        HideSidePanel();
-    }
-
-    // ---------------------------------------------------------------
-    // 右端のパネル（右端にマウスを近付けるとアイコンが出て、アイコンを押すと中身が出る。離れると隠れる）
-    // ---------------------------------------------------------------
-
-    /// <summary>マウスがウィンドウの右端からこの幅（アイコンの列の 2 倍）以内に入ったら、アイコンを出す</summary>
-    private double RightPanelOpenDistance => RightPanelHost.ColumnDefinitions[1].Width.Value * 2;
-
-    private void AddRightPanel(ISidePanel panel)
-    {
-        var button = new Button
-        {
-            Style = (Style)FindResource("ActivityButton"),
-            Content = panel.Glyph,
-            ToolTip = panel.Title,
-        };
-        button.Click += (_, _) => ToggleRightPanel(panel);
-        _rightPanelButtons[panel] = button;
-        RightActivityBar.Children.Add(button);
-    }
-
-    /// <summary>アイコンを押したとき：その機能の中身を出す。出ているものをもう一度押したら閉じる</summary>
-    private void ToggleRightPanel(ISidePanel panel)
-    {
-        bool open = _activeRightPanel != panel || RightPanelContentBorder.Visibility != Visibility.Visible;
-        _activeRightPanel = open ? panel : null;
-        RightPanelContent.Content = open ? panel.View : null;
-        RightPanelContentBorder.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var (p, button) in _rightPanelButtons)
-        {
-            bool selected = open && p == panel;
-            // 右端の列なので、選んでいる印は右側に出す
-            button.BorderThickness = new Thickness(0, 0, 2, 0);
-            button.BorderBrush = selected ? new SolidColorBrush(Color.FromRgb(0x4A, 0x8F, 0xD9)) : Brushes.Transparent;
-            button.Foreground = selected ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x8A, 0x8A, 0x8A));
-        }
-        if (open)
-        {
-            // 中身を出して大きさが決まってから、情報を読む
-            RightPanelHost.UpdateLayout();
-            panel.OnShown();
-        }
-    }
-
-    private void ShowRightPanel()
-    {
-        _rightPanelHideTimer.Stop();
-        if (_rightPanelOpen) return;
-        _rightPanelOpen = true;
-        var animation = new DoubleAnimation(0, SidePanelSlideDuration)
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-        };
-        if (RightPanelHost.Visibility != Visibility.Visible)
-        {
-            // 最初はアイコンの列だけ。隠れた位置から出す
-            RightPanelHost.Visibility = Visibility.Visible;
-            RightPanelHost.UpdateLayout();
-            animation.From = RightPanelHost.ActualWidth;
-        }
-        RightPanelSlide.BeginAnimation(TranslateTransform.XProperty, animation);
-        // アイコンの列に触れずに右端から離れたときも隠れるよう、ここから見張る（列に入れば止まる）
-        _rightPanelHideTimer.Start();
-    }
-
-    private void HideRightPanel()
-    {
-        if (!_rightPanelOpen) return;
-        _rightPanelOpen = false;
-        if (RightPanelHost.IsKeyboardFocusWithin) Focus();
-        double width = RightPanelHost.ActualWidth > 0 ? RightPanelHost.ActualWidth : 404;
-        var animation = new DoubleAnimation(width, SidePanelSlideDuration)
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
-        };
-        animation.Completed += (_, _) =>
-        {
-            if (_rightPanelOpen) return; // その間にもう一度出てきていたらそのまま
-            // 次に近付いたときは、またアイコンだけを出す
-            RightPanelHost.Visibility = Visibility.Collapsed;
-            if (_activeRightPanel is { } active) ToggleRightPanel(active);
-        };
-        RightPanelSlide.BeginAnimation(TranslateTransform.XProperty, animation);
-    }
-
-    private void RightPanelHost_MouseEnter(object sender, MouseEventArgs e) => _rightPanelHideTimer.Stop();
-
-    private void RightPanelHost_MouseLeave(object sender, MouseEventArgs e) => _rightPanelHideTimer.Start();
-
-    private void RightPanelHideTimer_Tick(object? sender, EventArgs e)
-    {
-        _rightPanelHideTimer.Stop();
-        // スクロールバーをつまんでいる間や、右クリックメニューを開いている間は隠さない
-        // まだ右端の近く（ウィンドウの中）にいれば隠さない
-        bool nearEdge = Content is FrameworkElement root && IsActive
-            && Mouse.GetPosition(root) is var p
-            && p.X >= root.ActualWidth - RightPanelOpenDistance && p.X <= root.ActualWidth
-            && p.Y >= 0 && p.Y <= root.ActualHeight;
-        if (RightPanelHost.IsMouseOver || nearEdge || _activeRightPanel?.HoldOpen == true
-            || Mouse.Captured is DependencyObject captured && RightPanelHost.IsAncestorOf(captured))
-        {
-            _rightPanelHideTimer.Start();
-            return;
-        }
-        HideRightPanel();
-    }
-
-    // ---------------------------------------------------------------
     // キーボード・ドラッグ＆ドロップ・ウィンドウ
     // ---------------------------------------------------------------
 
@@ -1240,195 +989,6 @@ public partial class MainWindow : Window
 
     // 全画面のあいだ外しておく、自前の枠の設定
     private System.Windows.Shell.WindowChrome? _windowChrome;
-
-    // ---------------------------------------------------------------
-    // タイトルバー（自前で描く。表示する設定なら画像の上に場所を取り、非表示なら上端にマウスが近づいたときだけ重ねて出す）
-    // ---------------------------------------------------------------
-
-    private void UpdateTitleBar()
-    {
-        bool visible = TitleBarRules.IsVisible(_settings, IsFullScreen, _titleBarHover);
-        // 表示する設定のときは 0 行目に置いて場所を取る。非表示の設定のときは画像の行の上端に重ねる
-        Grid.SetRow(TitleBar, TitleBarRules.IsOverlay(_settings) ? 1 : 0);
-        TitleBar.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        // 出しているあいだだけ、その範囲を Windows のタイトルバーとして扱う（ドラッグで移動など）
-        if (System.Windows.Shell.WindowChrome.GetWindowChrome(this) is { } chrome)
-            chrome.CaptionHeight = visible ? TitleBarRules.Height : 0;
-        UpdateMaximizeButton();
-    }
-
-    private void UpdateMaximizeButton()
-    {
-        bool maximized = WindowState == WindowState.Maximized;
-        MaximizeButton.Content = maximized ? "\uE923" : "\uE922";
-        MaximizeButton.ToolTip = maximized ? "元に戻す" : "最大化";
-        System.Windows.Automation.AutomationProperties.SetName(MaximizeButton, (string)MaximizeButton.ToolTip);
-    }
-
-    private void MinimizeButton_Click(object sender, RoutedEventArgs e) => SystemCommands.MinimizeWindow(this);
-
-    private void MaximizeButton_Click(object sender, RoutedEventArgs e)
-    {
-        if (WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(this);
-        else SystemCommands.MaximizeWindow(this);
-    }
-
-    private void CloseButton_Click(object sender, RoutedEventArgs e) => Close();
-
-    private void UpdateTitleBarHover(Point p, FrameworkElement root)
-    {
-        if (_titleBarHover || _settings.ShowTitleBar || IsFullScreen) return;
-        if (!TitleBarRules.ShouldShow(p.X, p.Y, root.ActualWidth, root.ActualHeight, LeftPanelZone, RightPanelZone)) return;
-        _titleBarHover = true;
-        UpdateTitleBar();
-        _titleBarHideTimer.Start();
-    }
-
-    // 左右のパネルの範囲。まだ出ていないときも、近づくとパネルが出てくる幅は含める
-    private double LeftPanelZone => Math.Max(_sidePanelOpen ? SidePanelHost.ActualWidth : 0, SidePanelOpenDistance);
-    private double RightPanelZone => Math.Max(_rightPanelOpen ? RightPanelHost.ActualWidth : 0, RightPanelOpenDistance);
-
-    private void TitleBarHideTimer_Tick(object? sender, EventArgs e)
-    {
-        // まだ上端の近く（タイトルバーの上を含む。左のパネルの範囲は除く）にいれば、出したままにする。
-        // ボタンを押している途中やドラッグで動かしている途中も隠さない
-        var p = RootGrid.PointFromScreen(CursorScreenPosition());
-        bool near = TitleBarRules.ShouldKeep(p.X, p.Y, RootGrid.ActualWidth, RootGrid.ActualHeight, LeftPanelZone);
-        if (near || Mouse.LeftButton == MouseButtonState.Pressed && TitleBar.IsMouseOver) return;
-        _titleBarHideTimer.Stop();
-        _titleBarHover = false;
-        UpdateTitleBar();
-    }
-
-    private static Point CursorScreenPosition() =>
-        GetCursorPos(out var p) ? new Point(p.X, p.Y) : new Point(double.NaN, double.NaN);
-
-    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
-    private struct NativePoint { public int X, Y; }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll")]
-    private static extern bool GetCursorPos(out NativePoint point);
-
-    /// <summary>
-    /// 最大化したときは、枠の太さだけ画面の外へはみ出すので、その分だけ内側に余白を入れる（作業領域とウィンドウの位置から測る）。
-    /// 全画面のときは自前の枠を外しているので、余白は入れない
-    /// </summary>
-    private void UpdateMaximizedMargin()
-    {
-        var margin = new Thickness(0);
-        if (WindowState == WindowState.Maximized && !IsFullScreen
-            && WindowPlacement.GetWindowAndWorkArea(new System.Windows.Interop.WindowInteropHelper(this).Handle) is { } rects)
-        {
-            var (left, top, right, bottom) = TitleBarRules.Overhang(rects.Window, rects.Work);
-            var dpi = VisualTreeHelper.GetDpi(this);
-            margin = new Thickness(left / dpi.DpiScaleX, top / dpi.DpiScaleY, right / dpi.DpiScaleX, bottom / dpi.DpiScaleY);
-        }
-        if (RootGrid.Margin != margin) RootGrid.Margin = margin;
-    }
-
-    // ---------------------------------------------------------------
-    // ステータスバー（通常・全画面で別々に表示・非表示を覚える。非表示でも下端にマウスが近づくと出す）
-    // ---------------------------------------------------------------
-
-    private void UpdateStatusBarVisibility()
-    {
-        // 隠すときは Hidden にして高さを残す（下端に近いかを、ステータスバーとスライダーの高さで測るため）
-        StatusBar.Visibility = StatusBarRules.IsVisible(_settings, IsFullScreen, _statusBarHover) ? Visibility.Visible : Visibility.Hidden;
-        PageBar.Visibility = PageBarRules.IsVisible(_source?.Count ?? 0, _statusBarHover, _pageSliderDragging) ? Visibility.Visible : Visibility.Hidden;
-    }
-
-    // ステータスバーが常に表示されていても、スライダーは下端に近づいたときだけ出す
-    private bool IsMouseNearBottom(Point p, FrameworkElement root) =>
-        StatusBarRules.IsNearBottom(p.X, p.Y, root.ActualWidth, root.ActualHeight, StatusBar.ActualHeight + PageBar.ActualHeight);
-
-    // ---------------------------------------------------------------
-    // ページのスライダー（端から端まで一気にページを移る）
-    // ---------------------------------------------------------------
-
-    /// <summary>スライダーを、表示中のページに合わせる（つまみを動かしている間は動かさない）</summary>
-    private void UpdatePageBar()
-    {
-        int count = _source?.Count ?? 0;
-        // 右綴じなら、右端が最初のページ（本と同じ向き）
-        PageSlider.IsDirectionReversed = _settings.RightToLeft;
-        if (!_pageSliderDragging && count > 0 && _shown.Length > 0)
-        {
-            _pageSliderUpdating = true;
-            PageSlider.Maximum = Math.Max(0, count - 1);
-            PageSlider.Value = _shown.Min();
-            _pageSliderUpdating = false;
-            PageBarText.Text = PageBarRules.Label(_shown.Min(), _shown.Length, count);
-        }
-        else if (count == 0)
-        {
-            PageBarText.Text = "";
-        }
-        UpdateStatusBarVisibility();
-    }
-
-    private void PageSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (_pageSliderUpdating || _source == null) return;
-        int target = PageBarRules.ToIndex(e.NewValue, _source.Count);
-        PageBarText.Text = PageBarRules.Label(target, 1, _source.Count);
-        if (_pageSliderDragging)
-        {
-            // 動かしている間は間引く。止まったら（または離したら）表示する
-            if (!_pageSliderTimer.IsEnabled) _pageSliderTimer.Start();
-        }
-        else
-        {
-            ShowSliderPage(); // クリックで飛んだとき
-        }
-    }
-
-    private void PageSlider_DragCompleted()
-    {
-        _pageSliderDragging = false;
-        _pageSliderTimer.Stop();
-        ShowSliderPage();
-        // 下端から離れたところで離したら、少し待って隠す
-        if (_statusBarHover && !_statusBarHideTimer.IsEnabled) _statusBarHideTimer.Start();
-        UpdateStatusBarVisibility();
-    }
-
-    private void ShowSliderPage()
-    {
-        if (_source == null) return;
-        int target = PageBarRules.ToIndex(PageSlider.Value, _source.Count);
-        if (_shown.Length > 0 && _shown.Min() == target) return;
-        _ = ShowPages(target, backward: false);
-    }
-
-    private void UpdateStatusBarHover(Point p, FrameworkElement root)
-    {
-        if (IsMouseNearBottom(p, root))
-        {
-            _statusBarHideTimer.Stop();
-            if (_statusBarHover) return;
-            _statusBarHover = true;
-            UpdateStatusBarVisibility();
-        }
-        else if (_statusBarHover && !_statusBarHideTimer.IsEnabled)
-        {
-            _statusBarHideTimer.Start();
-        }
-    }
-
-    private void StatusBarHideTimer_Tick(object? sender, EventArgs e)
-    {
-        _statusBarHideTimer.Stop();
-        if (_pageSliderDragging) return; // つまみを動かしている間は隠さない（離したときに改めて待つ）
-        // 待つあいだに下端へ戻っていたら隠さない
-        if (Content is FrameworkElement root && IsActive && IsMouseNearBottom(Mouse.GetPosition(root), root)) return;
-        _statusBarHover = false;
-        UpdateStatusBarVisibility();
-    }
-
-    private void Window_MouseLeave(object sender, MouseEventArgs e)
-    {
-        if (_statusBarHover) _statusBarHideTimer.Start();
-    }
 
     private void Window_DragOver(object sender, DragEventArgs e)
     {

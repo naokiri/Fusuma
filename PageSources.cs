@@ -179,14 +179,33 @@ public sealed class FolderPageSource : IPageSource
 /// <summary>圧縮ファイル（zip / rar / 7z / tar など）の中の画像。展開せずに必要な画像だけを読み出す。</summary>
 public sealed class ArchivePageSource : IPageSource
 {
-    private readonly IArchive _archive;
-    // 圧縮ファイルの中身を読むストリーム（SharpCompress は閉じないので、こちらで閉じる）
-    private readonly FileStream _stream;
-    private readonly List<IArchiveEntry> _entries;
-    private readonly LoadLimits _limits;
-    private bool _disposed;
+    /// <summary>この時間読まなかったら、圧縮ファイルをいったん閉じる（次に読むときに開き直す）</summary>
+    public static readonly TimeSpan DefaultIdleClose = TimeSpan.FromMinutes(5);
 
-    // SharpCompress の IArchive は複数スレッドから同時に読めないので、読み出しを 1 つずつに制限する
+    // 開いたときの中の一覧（開き直しても、同じものであることを確かめて使う）
+    private sealed record EntryInfo(string Key, long Size, DateTime? Created, DateTime? Modified);
+    private readonly List<EntryInfo> _entries;
+
+    // 今開いている圧縮ファイル（しばらく読まなかったときや、読み出しに失敗したときは閉じて null）。
+    // ネットワークドライブの接続が切れると、開いたままのファイルは読めなくなるので、開きっぱなしにしない
+    private CancellableFileStream? _stream;
+    private IArchive? _archive;
+    private List<IArchiveEntry>? _openEntries;
+
+    private readonly Func<string, CancellableFileStream> _openStream;
+    private readonly ReaderOptions _options;
+    private readonly LoadLimits _limits;
+    private readonly TimeSpan _idleClose;
+    private readonly Timer _idleTimer;
+    private long _lastUse;
+    // 取り消しに応じない読み出しのために開き直したことがあるか（2 回目はもう開き直さない）
+    private bool _reopenedAfterStuck;
+    private bool _unresponsive;
+    private bool _disposed;
+    // 閉じるときに、読み出し中のものを取り消す
+    private readonly CancellationTokenSource _disposing = new();
+
+    // SharpCompress の IArchive は複数スレッドから同時に読めないので、読み出し・開く・閉じるを 1 つずつに制限する
     private readonly object _lock = new();
 
     static ArchivePageSource()
@@ -196,49 +215,42 @@ public sealed class ArchivePageSource : IPageSource
     }
 
     public ArchivePageSource(string path, LoadLimits limits)
+        : this(path, limits, p => new CancellableFileStream(p), DefaultIdleClose)
+    {
+    }
+
+    /// <summary>テスト用：ファイルの開き方と、閉じるまでの時間を差し替える</summary>
+    internal ArchivePageSource(string path, LoadLimits limits, Func<string, CancellableFileStream> openStream, TimeSpan idleClose)
     {
         SourcePath = path;
         _limits = limits;
-
-        var options = new ReaderOptions
+        _openStream = openStream;
+        _idleClose = idleClose;
+        _options = new ReaderOptions
         {
             // UTF-8 の印がない zip のファイル名は Shift_JIS とみなす（日本の Windows で作られた zip の文字化け対策）
             ArchiveEncoding = new ArchiveEncoding { Default = Encoding.GetEncoding(932) },
         };
+
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
-        // パスを渡して開かせると、SharpCompress は分割された圧縮ファイルの続きを探して同じフォルダの中身を調べる。
-        // ファイルが何万もあるネットワーク上のフォルダでは、それだけで 1 回十数秒かかったので、
-        // 自分でファイルを開いてストリームとして渡す（分割された圧縮ファイルの続きは読まない）。
-        // 表示中でもファイルを移動・削除できるよう、画像ファイルと同じく共有モードで開く。
-        _stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete,
-            bufferSize: 64 * 1024);
-        try
-        {
-            _archive = ArchiveFactory.OpenArchive(_stream, options);
-        }
-        catch
-        {
-            _stream.Dispose();
-            throw;
-        }
+        OpenArchive(CancellationToken.None);
         OpenTime = System.Diagnostics.Stopwatch.GetElapsedTime(start);
 
         try
         {
             start = System.Diagnostics.Stopwatch.GetTimestamp();
-            _entries = _archive.Entries
-                .Where(e => !e.IsDirectory && e.Key != null && IsTargetImage(e.Key))
-                .ToList();
-            _entries.Sort((a, b) => CompareEntryPath(a.Key!, b.Key!));
+            _openEntries = ListEntries(_archive!);
+            _entries = _openEntries.Select(e => new EntryInfo(e.Key!, e.Size, e.CreatedTime, e.LastModifiedTime)).ToList();
             ListTime = System.Diagnostics.Stopwatch.GetElapsedTime(start);
         }
         catch
         {
             // 中の一覧を作る途中で失敗したら、圧縮ファイルを閉じてから失敗を伝える（開きっぱなしでロックしないように）
-            _archive.Dispose();
-            _stream.Dispose();
+            CloseArchive();
             throw;
         }
+        _lastUse = Environment.TickCount64;
+        _idleTimer = new Timer(_ => CloseIfIdle(), null, idleClose, Timeout.InfiniteTimeSpan);
     }
 
     public string DisplayName => Path.GetFileName(SourcePath);
@@ -251,7 +263,13 @@ public sealed class ArchivePageSource : IPageSource
     /// <summary>中の一覧を作って並べるのにかかった時間（時間の記録用）</summary>
     public TimeSpan ListTime { get; }
 
-    public string GetName(int index) => _entries[index].Key!.Replace('\\', '/');
+    /// <summary>今、圧縮ファイルを開いているか（テスト用）</summary>
+    internal bool IsArchiveOpen
+    {
+        get { lock (_lock) return _archive != null; }
+    }
+
+    public string GetName(int index) => _entries[index].Key.Replace('\\', '/');
 
     public BitmapSource Load(int index, CancellationToken token) =>
         ImageLoader.Decode(ReadEntry(index, token), _limits.MaxPixels);
@@ -262,12 +280,15 @@ public sealed class ArchivePageSource : IPageSource
         string key = GetName(index);
         // 圧縮ファイルに書かれた日時（書かれていないこともある）。zip の日時はふつう作った PC の地方時
         return new PageFileInfo(key[(key.LastIndexOf('/') + 1)..], key, SourcePath,
-            entry.Size >= 0 ? entry.Size : null, entry.CreatedTime, entry.LastModifiedTime);
+            entry.Size >= 0 ? entry.Size : null, entry.Created, entry.Modified);
     }
 
     public byte[] ReadBytes(int index, CancellationToken token) => ReadEntry(index, token).ToArray();
 
-    /// <summary>i 枚目の画像ファイルの中身を、上限を守りながらメモリに読み出す。</summary>
+    /// <summary>
+    /// i 枚目の画像ファイルの中身を、上限を守りながらメモリに読み出す。
+    /// 閉じていれば開き直す。読み出しに失敗したら（ネットワークドライブの接続が切れたなど）、1 回だけ開き直して読み直す。
+    /// </summary>
     public MemoryStream ReadEntry(int index, CancellationToken token)
     {
         var entry = _entries[index];
@@ -277,17 +298,129 @@ public sealed class ArchivePageSource : IPageSource
         if (entry.Size > limit)
             throw PageSource.TooLarge(entry.Size, limit);
 
-        var memory = new MemoryStream(entry.Size is > 0 and <= int.MaxValue ? (int)entry.Size : 0);
         lock (_lock)
         {
             token.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_unresponsive) throw Unresponsive();
 
-            using var entryStream = entry.OpenEntryStream();
-            CopyWithLimit(entryStream, memory, limit, token);
+            using var operation = CancellationTokenSource.CreateLinkedTokenSource(token, _disposing.Token);
+            try
+            {
+                for (int attempt = 0; ; attempt++)
+                {
+                    try
+                    {
+                        if (_archive == null) OpenArchive(operation.Token);
+                        _stream!.OperationToken = operation.Token;
+                        var memory = new MemoryStream(entry.Size is > 0 and <= int.MaxValue ? (int)entry.Size : 0);
+                        using (var entryStream = _openEntries![index].OpenEntryStream())
+                            CopyWithLimit(entryStream, memory, limit, operation.Token);
+                        memory.Position = 0;
+                        return memory;
+                    }
+                    catch (Exception ex) when (ShouldReopen(ex, attempt, operation.Token))
+                    {
+                        // 接続が切れたなどで読めなかった。閉じて、開き直してもう 1 回
+                        CloseArchive();
+                    }
+                }
+            }
+            catch (ReadTimeoutException ex)
+            {
+                if (ex.Stuck) _unresponsive = true;
+                CloseArchive();
+                throw ex.Stuck ? Unresponsive() : new PageLoadException("ファイルの読み出しが時間内に終わりませんでした（ネットワークドライブなどの応答が遅い可能性があります）");
+            }
+            finally
+            {
+                if (_stream != null) _stream.OperationToken = default;
+                _lastUse = Environment.TickCount64;
+                if (!_disposed) _idleTimer.Change(_idleClose, Timeout.InfiniteTimeSpan);
+            }
         }
-        memory.Position = 0;
-        return memory;
+    }
+
+    private static PageLoadException Unresponsive() =>
+        new("ファイルの読み出しが返ってきません（ネットワークドライブの接続が切れた可能性があります）。開き直してください");
+
+    /// <summary>
+    /// 失敗したとき、開き直して読み直すか。中止されたとき・2 回目の失敗・ファイルの中身が変わったときはしない。
+    /// 取り消しに応じない読み出しのための開き直しは、この圧縮ファイルで 1 回まで（止まった読み出しを増やさないように）
+    /// </summary>
+    private bool ShouldReopen(Exception ex, int attempt, CancellationToken token)
+    {
+        if (attempt > 0 || token.IsCancellationRequested || ex is not IOException) return false;
+        if (ex is ReadTimeoutException { Stuck: true })
+        {
+            if (_reopenedAfterStuck) return false;
+            _reopenedAfterStuck = true;
+        }
+        return true;
+    }
+
+    /// <summary>圧縮ファイルを開く。開き直したときは、中身が開いたときと同じかを確かめる</summary>
+    private void OpenArchive(CancellationToken token)
+    {
+        // パスを渡して開かせると、SharpCompress は分割された圧縮ファイルの続きを探して同じフォルダの中身を調べる。
+        // ファイルが何万もあるネットワーク上のフォルダでは、それだけで 1 回十数秒かかったので、
+        // 自分でファイルを開いてストリームとして渡す（分割された圧縮ファイルの続きは読まない）。
+        // 表示中でもファイルを移動・削除できるよう、画像ファイルと同じく共有モードで開く。
+        var stream = _openStream(SourcePath);
+        try
+        {
+            stream.OperationToken = token;
+            _stream = stream;
+            _archive = ArchiveFactory.OpenArchive(stream, _options);
+            if (_entries != null)
+            {
+                _openEntries = ListEntries(_archive);
+                bool same = _openEntries.Count == _entries.Count
+                    && _openEntries.Select(e => e.Key).SequenceEqual(_entries.Select(e => e.Key));
+                if (!same) throw new PageLoadException("圧縮ファイルの中身が変わりました。開き直してください");
+            }
+        }
+        catch
+        {
+            CloseArchive();
+            throw;
+        }
+    }
+
+    private static List<IArchiveEntry> ListEntries(IArchive archive)
+    {
+        var entries = archive.Entries
+            .Where(e => !e.IsDirectory && e.Key != null && IsTargetImage(e.Key))
+            .ToList();
+        entries.Sort((a, b) => CompareEntryPath(a.Key!, b.Key!));
+        return entries;
+    }
+
+    /// <summary>開いている圧縮ファイルを閉じる（_lock の中か、まだほかから使われていないときに呼ぶ）</summary>
+    private void CloseArchive()
+    {
+        try { _archive?.Dispose(); }
+        catch { /* 閉じるときの失敗は無視する */ }
+        _stream?.Dispose();
+        _archive = null;
+        _stream = null;
+        _openEntries = null;
+    }
+
+    /// <summary>しばらく読んでいなければ閉じる（タイマーから呼ばれる）</summary>
+    private void CloseIfIdle()
+    {
+        lock (_lock)
+        {
+            if (_disposed || _archive == null) return;
+            var idle = TimeSpan.FromMilliseconds(Environment.TickCount64 - _lastUse);
+            if (idle < _idleClose)
+            {
+                _idleTimer.Change(_idleClose - idle, Timeout.InfiniteTimeSpan);
+                return;
+            }
+            CloseArchive();
+        }
     }
 
     /// <summary>上限を超えたら、または中止されたら、途中でやめるコピー</summary>
@@ -307,17 +440,18 @@ public sealed class ArchivePageSource : IPageSource
     }
 
     /// <summary>
-    /// 圧縮ファイルを閉じる。読み出し中のページがあれば、その終わり（または中止）を待つので、
-    /// UI スレッドからは呼ばず、中止を伝えてから別スレッドで呼ぶ。
+    /// 圧縮ファイルを閉じる。読み出し中のページがあれば取り消して、その終わりを待つ
+    /// （取り消しに応じない読み出しでも、待つのは数秒まで）。UI スレッドからは呼ばず、別スレッドで呼ぶ。
     /// </summary>
     public void Dispose()
     {
+        _disposing.Cancel();
         lock (_lock)
         {
             if (_disposed) return;
             _disposed = true;
-            _archive.Dispose();
-            _stream.Dispose();
+            _idleTimer.Dispose();
+            CloseArchive();
         }
     }
 

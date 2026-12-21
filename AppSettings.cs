@@ -10,6 +10,7 @@ namespace Fusuma;
 public enum ViewerCommand
 {
     Open,
+    CloseFile,
     NextPage,
     PreviousPage,
     FirstPage,
@@ -74,7 +75,7 @@ public sealed class AppSettings
     public bool KeepHistory { get; set; } = true;
 
     /// <summary>何も指定せずに起動したとき、履歴の一番新しいものを前回のページから開くか（false なら履歴の一覧を出す）</summary>
-    public bool OpenLastOnStartup { get; set; }
+    public bool OpenLastOnStartup { get; set; } = true;
 
     /// <summary>フォルダの一覧で最後に表示していたフォルダ（次に起動したとき、何も開いていなければここを表示する）</summary>
     public string? BrowserFolder { get; set; }
@@ -134,6 +135,7 @@ public sealed class AppSettings
     public static Dictionary<ViewerCommand, List<string>> DefaultKeys() => new()
     {
         [ViewerCommand.Open] = new() { "Ctrl+O" },
+        [ViewerCommand.CloseFile] = new() { "Ctrl+W" },
         [ViewerCommand.NextPage] = new() { "Right", "PageDown", "Space" },
         [ViewerCommand.PreviousPage] = new() { "Left", "PageUp", "Back" },
         [ViewerCommand.FirstPage] = new() { "Home" },

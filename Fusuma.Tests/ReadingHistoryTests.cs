@@ -90,6 +90,35 @@ public class ReadingHistoryTests : IDisposable
     }
 
     [Fact]
+    public void 起動したときに開くもの_閉じてから終了したら開かない()
+    {
+        var h = ReadingHistory.Load(FilePath);
+        Assert.Null(h.EntryToReopen(openLast: true)); // 履歴がない
+
+        h.RecordOpen(@"E:\a.zip", HistoryKind.Archive, 3, "4.jpg", 10, T0);
+        Assert.Equal(@"E:\a.zip", h.EntryToReopen(openLast: true)!.Path);
+        Assert.Null(h.EntryToReopen(openLast: false)); // 開かない設定
+
+        h.RecordNothingOpen();
+        h.Save();
+        var again = ReadingHistory.Load(FilePath);
+        Assert.Null(again.EntryToReopen(openLast: true));
+        Assert.Equal(3, again.Find(@"E:\a.zip")!.PageIndex); // 読んでいたページは残る
+
+        again.RecordOpen(@"E:\a.zip", HistoryKind.Archive, 3, "4.jpg", 10, T0); // また開いたら元に戻る
+        again.Save();
+        Assert.NotNull(ReadingHistory.Load(FilePath).EntryToReopen(openLast: true));
+    }
+
+    [Fact]
+    public void 閉じた記録がない前の版のファイルは_開いたまま終了したとみなす()
+    {
+        Directory.CreateDirectory(_folder);
+        File.WriteAllText(FilePath, """{ "Entries": [ { "Path": "E:\\a.zip", "Kind": "Archive" } ] }""");
+        Assert.NotNull(ReadingHistory.Load(FilePath).EntryToReopen(openLast: true));
+    }
+
+    [Fact]
     public void 壊れたファイルは名前を変えて残し空から始める()
     {
         Directory.CreateDirectory(_folder);

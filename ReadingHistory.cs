@@ -54,6 +54,12 @@ public sealed class ReadingHistory
     /// <summary>変わるたびに増える（一覧を作り直すかどうかの判断に使う）</summary>
     public int Version { get; private set; }
 
+    /// <summary>
+    /// 最後に、何も開いていない状態にしたか（閉じる操作や、表示中のファイルの削除で）。
+    /// 次に起動したとき、自分で閉じたものをまた開かないために覚えておく。何かを開くと false に戻る
+    /// </summary>
+    public bool NothingOpen { get; private set; }
+
     /// <summary>保存しない履歴（テスト用）</summary>
     public static ReadingHistory InMemory() => new(null);
 
@@ -66,6 +72,7 @@ public sealed class ReadingHistory
 
     private sealed class FileData
     {
+        public bool NothingOpen { get; set; }
         public List<HistoryEntry> Entries { get; set; } = new();
     }
 
@@ -80,6 +87,7 @@ public sealed class ReadingHistory
         try
         {
             var data = JsonSerializer.Deserialize<FileData>(File.ReadAllText(filePath), JsonOptions);
+            history.NothingOpen = data?.NothingOpen ?? false;
             foreach (var entry in data?.Entries ?? new())
             {
                 if (entry?.Path is not { Length: > 0 } || !Enum.IsDefined(entry.Kind)) continue;
@@ -105,7 +113,7 @@ public sealed class ReadingHistory
             Directory.CreateDirectory(System.IO.Path.GetDirectoryName(FilePath)!);
             // 書いている途中で終了しても壊れないよう、別のファイルに書いてから置き換える
             string temp = FilePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(new FileData { Entries = _entries }, JsonOptions));
+            File.WriteAllText(temp, JsonSerializer.Serialize(new FileData { NothingOpen = NothingOpen, Entries = _entries }, JsonOptions));
             File.Move(temp, FilePath, overwrite: true);
             IsDirty = false;
         }
@@ -124,8 +132,21 @@ public sealed class ReadingHistory
         if (i >= 0) _entries.RemoveAt(i);
         _entries.Insert(0, new HistoryEntry(Normalize(path), kind, Math.Max(0, pageIndex), pageName, Math.Max(0, pageCount), nowUtc));
         if (_entries.Count > MaxEntries) _entries.RemoveRange(MaxEntries, _entries.Count - MaxEntries);
+        NothingOpen = false;
         IsDirty = true;
     }
+
+    /// <summary>何も開いていない状態にしたことを記録する（履歴そのものは変えない）</summary>
+    public void RecordNothingOpen()
+    {
+        if (NothingOpen) return;
+        NothingOpen = true;
+        IsDirty = true;
+    }
+
+    /// <summary>何も指定せずに起動したときに開くもの。開かない設定・閉じてから終了した・履歴がないときは null</summary>
+    public HistoryEntry? EntryToReopen(bool openLast) =>
+        openLast && !NothingOpen && _entries.Count > 0 ? _entries[0] : null;
 
     /// <summary>見ているページを記録する（並び順は変えない）。履歴にないものは何もしない</summary>
     public void RecordPosition(string path, int pageIndex, string? pageName, int pageCount)

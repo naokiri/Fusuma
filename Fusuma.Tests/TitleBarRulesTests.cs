@@ -45,6 +45,20 @@ public class TitleBarRulesTests
         Assert.Equal(expected, TitleBarRules.IsNearTop(x, y, 800, 600));
     }
 
+    // 幅 800 のウィンドウで、左のパネルが 300、右のパネルが 100 の幅
+    [Theory]
+    [InlineData(299, 10, false, false)]  // 左のパネルの上：出さない。出ていても隠す
+    [InlineData(300, 10, true, true)]    // 画像の上
+    [InlineData(700, 10, true, true)]
+    [InlineData(701, 10, false, true)]   // 右のパネルの上：出さないが、出ていれば残す（閉じるボタンまでたどれるように）
+    [InlineData(500, 33, false, false)]  // 上端から離れている
+    [InlineData(801, 10, false, false)]  // ウィンドウの外
+    public void 左右のパネルの上では出さない(double x, double y, bool show, bool keep)
+    {
+        Assert.Equal(show, TitleBarRules.ShouldShow(x, y, 800, 600, leftPanel: 300, rightPanel: 100));
+        Assert.Equal(keep, TitleBarRules.ShouldKeep(x, y, 800, 600, leftPanel: 300));
+    }
+
     [Fact]
     public void 最大化ではみ出した幅()
     {

@@ -28,6 +28,20 @@ public static class TitleBarRules
     }
 
     /// <summary>
+    /// 隠れているタイトルバーを出すか：上端に近く、左右のパネルの範囲（左端から leftPanel、右端から rightPanel の幅）ではないとき。
+    /// パネルの上端にあるボタン（上の階層へ、など）を、タイトルバーで覆って押せなくしないため
+    /// </summary>
+    public static bool ShouldShow(double x, double y, double width, double height, double leftPanel, double rightPanel) =>
+        IsNearTop(x, y, width, height) && x >= leftPanel && x <= width - rightPanel;
+
+    /// <summary>
+    /// 出ているタイトルバーを出したままにするか：上端に近く、左のパネルの範囲ではないとき。
+    /// 右のパネルの範囲では出したままにする（右端の最小化・最大化・閉じるボタンまでたどれるように）
+    /// </summary>
+    public static bool ShouldKeep(double x, double y, double width, double height, double leftPanel) =>
+        IsNearTop(x, y, width, height) && x >= leftPanel;
+
+    /// <summary>
     /// 最大化したウィンドウが、収まるべき範囲（作業領域）からはみ出している幅（左・上・右・下、画面のピクセル）。
     /// 枠を自分で描くウィンドウは、最大化すると枠の太さだけ画面の外へはみ出すので、その分だけ内側に余白を入れる。
     /// </summary>

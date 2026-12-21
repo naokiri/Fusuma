@@ -29,6 +29,11 @@
     <PackageReference Include="SharpCompress" Version="0.50.12" />
   </ItemGroup>
 
+  <!-- 単体テストから、テスト用の差し替え口（internal）を使えるようにする -->
+  <ItemGroup>
+    <InternalsVisibleTo Include="Fusuma.Tests" />
+  </ItemGroup>
+
   <!-- 単体テストのプロジェクトはこのフォルダの下にあるので、アプリ本体には含めない -->
   <ItemGroup>
     <Compile Remove="Fusuma.Tests\**" />

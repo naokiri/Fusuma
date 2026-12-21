@@ -260,7 +260,7 @@ public partial class MainWindow : Window
 
         if (version != _openVersion)
         {
-            _timingLog.Write("開く", $"{openDetail} 結果=中止(別のファイルを開いたため)", path);
+            _timingLog.Write("開く", $"{openDetail} 結果=中止(別のファイルを開いたか、閉じたため)", path);
             _ = DisposeInBackground(source);
             return;
         }
@@ -332,24 +332,24 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 何も指定せずに起動したとき：履歴があれば左のパネルに履歴を出す。
-    /// 設定で選んでいれば、一番新しいものを前回のページから開く（見つからなければ履歴を出す）。
+    /// 何も指定せずに起動したとき：履歴の一番新しいものを、前回のページから開く。
+    /// 見つからないとき・閉じてから終了していたとき・設定で選んでいるときは、代わりに左のパネルに履歴を出す。
     /// </summary>
     private async void StartWithoutFile()
     {
         if (!_settings.KeepHistory || _history.Entries.Count == 0) return;
-        var latest = _history.Entries[0];
-        if (_settings.OpenLastOnStartup)
+        int version = _openVersion;
+        if (_history.EntryToReopen(_settings.OpenLastOnStartup) is { } latest)
         {
             // ネットワークドライブが切れていると確かめるのに時間がかかるので、画面を固めないよう別スレッドで
             bool exists = await Task.Run(() => latest.Kind == HistoryKind.Archive ? File.Exists(latest.Path) : Directory.Exists(latest.Path));
-            if (exists && _source == null)
+            if (version != _openVersion) return; // 待つあいだにドラッグ＆ドロップなどで開かれた・閉じられた
+            if (exists)
             {
                 OpenPath(latest.Path);
                 return;
             }
         }
-        if (_source != null) return; // 待つあいだにドラッグ＆ドロップなどで開かれた
         _fileBrowser.ShowHistory();
         ShowSidePanel();
     }
@@ -386,8 +386,6 @@ public partial class MainWindow : Window
     private async Task ReleaseFileAsync(string path)
     {
         if (_source is not ArchivePageSource archive || !SamePath(archive.SourcePath, path)) return;
-        _historySaveTimer.Stop();
-        _history.Save();
         ShowNothing();
         await _closing;
     }
@@ -413,6 +411,10 @@ public partial class MainWindow : Window
     /// <summary>表示中のものを閉じて、何も開いていない状態に戻す</summary>
     private void ShowNothing()
     {
+        // 読んでいたページと、閉じたこと（次の起動で自動では開かない）を保存する
+        if (_settings.KeepHistory) _history.RecordNothingOpen();
+        _historySaveTimer.Stop();
+        _history.Save();
         CloseCurrent();
         _loadVersion++; // 読み込み中のページは捨てる
         _shown = Array.Empty<int>();
@@ -425,6 +427,14 @@ public partial class MainWindow : Window
         HintText.Visibility = Visibility.Visible;
         StatusText.Text = "";
         UpdatePageBar();
+        _fileBrowser.ClearCurrent();
+    }
+
+    /// <summary>閉じる操作。開いている途中のものがあれば、それもやめる</summary>
+    private void CloseFile()
+    {
+        _openVersion++;
+        ShowNothing();
     }
 
     // 圧縮ファイルの Dispose は読み出し中のページの中止を待つことがあるので、UI スレッドを止めないよう別スレッドで行う
@@ -797,6 +807,10 @@ public partial class MainWindow : Window
         var titleItem = new MenuItem { Header = "タイトルバーを表示", IsCheckable = true, InputGestureText = KeyText(ViewerCommand.ToggleTitleBar) };
         titleItem.Click += (_, _) => Execute(ViewerCommand.ToggleTitleBar);
         menu.Items.Add(titleItem);
+        menu.Items.Add(new Separator());
+        var closeItem = new MenuItem { Header = "閉じる", InputGestureText = KeyText(ViewerCommand.CloseFile) };
+        closeItem.Click += (_, _) => Execute(ViewerCommand.CloseFile);
+        menu.Items.Add(closeItem);
         menu.Opened += (_, _) =>
         {
             foreach (var (mode, item) in items)
@@ -811,6 +825,7 @@ public partial class MainWindow : Window
             // 全画面ではタイトルバーを出さないので、切り替えられない
             titleItem.IsChecked = _settings.ShowTitleBar;
             titleItem.IsEnabled = !IsFullScreen;
+            closeItem.IsEnabled = _source != null;
         };
         return menu;
     }
@@ -1154,6 +1169,7 @@ public partial class MainWindow : Window
         switch (command)
         {
             case ViewerCommand.Open: ShowOpenDialog(); break;
+            case ViewerCommand.CloseFile: CloseFile(); break;
             case ViewerCommand.NextPage: NextPage(); break;
             case ViewerCommand.PreviousPage: PreviousPage(); break;
             case ViewerCommand.FirstPage: if (_source != null) _ = ShowPages(0, backward: false); break;
@@ -1262,18 +1278,22 @@ public partial class MainWindow : Window
     private void UpdateTitleBarHover(Point p, FrameworkElement root)
     {
         if (_titleBarHover || _settings.ShowTitleBar || IsFullScreen) return;
-        if (!TitleBarRules.IsNearTop(p.X, p.Y, root.ActualWidth, root.ActualHeight)) return;
+        if (!TitleBarRules.ShouldShow(p.X, p.Y, root.ActualWidth, root.ActualHeight, LeftPanelZone, RightPanelZone)) return;
         _titleBarHover = true;
         UpdateTitleBar();
         _titleBarHideTimer.Start();
     }
 
+    // 左右のパネルの範囲。まだ出ていないときも、近づくとパネルが出てくる幅は含める
+    private double LeftPanelZone => Math.Max(_sidePanelOpen ? SidePanelHost.ActualWidth : 0, SidePanelOpenDistance);
+    private double RightPanelZone => Math.Max(_rightPanelOpen ? RightPanelHost.ActualWidth : 0, RightPanelOpenDistance);
+
     private void TitleBarHideTimer_Tick(object? sender, EventArgs e)
     {
-        // まだ上端の近く（タイトルバーの上を含む）にいれば、出したままにする。
+        // まだ上端の近く（タイトルバーの上を含む。左のパネルの範囲は除く）にいれば、出したままにする。
         // ボタンを押している途中やドラッグで動かしている途中も隠さない
         var p = RootGrid.PointFromScreen(CursorScreenPosition());
-        bool near = TitleBarRules.IsNearTop(p.X, p.Y, RootGrid.ActualWidth, RootGrid.ActualHeight);
+        bool near = TitleBarRules.ShouldKeep(p.X, p.Y, RootGrid.ActualWidth, RootGrid.ActualHeight, LeftPanelZone);
         if (near || Mouse.LeftButton == MouseButtonState.Pressed && TitleBar.IsMouseOver) return;
         _titleBarHideTimer.Stop();
         _titleBarHover = false;

@@ -177,6 +177,13 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         UpdateCurrentMarks();
     }
 
+    /// <summary>何も表示していない状態になったことを知らせる。今の場所は変えず、表示中の印だけを消す</summary>
+    public void ClearCurrent()
+    {
+        _currentPath = null;
+        UpdateCurrentMarks();
+    }
+
     // ---------------------------------------------------------------
     // お気に入り・クイックアクセス
     // ---------------------------------------------------------------

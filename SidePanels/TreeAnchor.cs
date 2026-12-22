@@ -1,5 +1,3 @@
-using System.IO;
-
 namespace Fusuma;
 
 /// <summary>
@@ -19,7 +17,7 @@ public static class TreeAnchor
     {
         if (anchor == null) return null;
         // 起点を外したときは忘れる（クイックアクセスの一覧の表記で返す）
-        string? registered = quickAccess.FirstOrDefault(q => SamePath(q, anchor));
+        string? registered = quickAccess.FirstOrDefault(q => PathRules.Same(q, anchor));
         if (registered == null) return null;
         return IsSameOrInside(location, registered) ? registered : null;
     }
@@ -27,8 +25,8 @@ public static class TreeAnchor
     /// <summary>location が folder そのもの、またはその中か（大文字小文字・末尾の区切りは問わない）</summary>
     public static bool IsSameOrInside(string location, string folder)
     {
-        string a = Normalize(location);
-        string b = Normalize(folder);
+        string a = PathRules.Normalize(location);
+        string b = PathRules.Normalize(folder);
         if (string.Equals(a, b, StringComparison.OrdinalIgnoreCase)) return true;
         // "E:\books" の中は "E:\books\..."。"E:\booksx" は中ではない。ドライブ（"E:\"）は末尾がすでに区切り
         string prefix = b.EndsWith('\\') ? b : b + "\\";
@@ -38,14 +36,9 @@ public static class TreeAnchor
     /// <summary>起点から location までの、フォルダ名の並び（起点そのものなら空）</summary>
     public static string[] RelativeParts(string anchor, string location)
     {
-        string a = Normalize(anchor);
-        string l = Normalize(location);
+        string a = PathRules.Normalize(anchor);
+        string l = PathRules.Normalize(location);
         if (l.Length <= a.Length) return Array.Empty<string>();
         return l[a.Length..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
     }
-
-    private static bool SamePath(string a, string b) => string.Equals(Normalize(a), Normalize(b), StringComparison.OrdinalIgnoreCase);
-
-    // "C:\a\" と "C:\a" を同じに扱う。ドライブ（"C:\"）は末尾の区切りを残す
-    private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(path);
 }

@@ -342,18 +342,15 @@ public partial class MainWindow : Window
     /// <summary>そのファイルを表示しているか（開いている圧縮ファイル、または表示中の画像）</summary>
     private bool IsOpenFile(string path) => _source switch
     {
-        ArchivePageSource archive => SamePath(archive.SourcePath, path),
-        FolderPageSource folder => _shown.Any(i => i < folder.Count && SamePath(folder.GetPath(i), path)),
+        ArchivePageSource archive => PathRules.Same(archive.SourcePath, path),
+        FolderPageSource folder => _shown.Any(i => i < folder.Count && PathRules.Same(folder.GetPath(i), path)),
         _ => false,
     };
-
-    private static bool SamePath(string a, string b) => string.Equals(
-        Path.TrimEndingDirectorySeparator(a), Path.TrimEndingDirectorySeparator(b), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>削除する前に、表示中の圧縮ファイルなら閉じて、閉じ終わるまで待つ（開いたままだと消せない）</summary>
     private async Task ReleaseFileAsync(string path)
     {
-        if (_source is not ArchivePageSource archive || !SamePath(archive.SourcePath, path)) return;
+        if (_source is not ArchivePageSource archive || !PathRules.Same(archive.SourcePath, path)) return;
         ShowNothing();
         await _closing;
     }

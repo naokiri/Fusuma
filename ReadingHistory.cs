@@ -130,7 +130,7 @@ public sealed class ReadingHistory
     {
         int i = IndexOf(path);
         if (i >= 0) _entries.RemoveAt(i);
-        _entries.Insert(0, new HistoryEntry(Normalize(path), kind, Math.Max(0, pageIndex), pageName, Math.Max(0, pageCount), nowUtc));
+        _entries.Insert(0, new HistoryEntry(PathRules.Normalize(path), kind, Math.Max(0, pageIndex), pageName, Math.Max(0, pageCount), nowUtc));
         if (_entries.Count > MaxEntries) _entries.RemoveRange(MaxEntries, _entries.Count - MaxEntries);
         NothingOpen = false;
         IsDirty = true;
@@ -205,10 +205,6 @@ public sealed class ReadingHistory
 
     private int IndexOf(string path)
     {
-        string key = Normalize(path);
-        return _entries.FindIndex(e => string.Equals(Normalize(e.Path), key, StringComparison.OrdinalIgnoreCase));
+        return _entries.FindIndex(e => PathRules.Same(e.Path, path));
     }
-
-    // "C:\a\" と "C:\a" を同じに扱う
-    private static string Normalize(string path) => System.IO.Path.TrimEndingDirectorySeparator(path);
 }

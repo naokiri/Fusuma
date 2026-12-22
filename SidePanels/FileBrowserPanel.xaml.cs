@@ -21,20 +21,13 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     private const double ThumbnailSize = 130; // サムネイルの表示の大きさ
     public const double ScrollBarWidth = 16; // DarkScrollBar.xaml のスクロールバーの幅
 
-    // 実在するフォルダ以外の場所（フォルダのパスと重ならない名前にする）
-    public const string DrivesLocation = "::pc";
-    public const string QuickAccessLocation = "::quickaccess";
-    public const string FavoritesLocation = "::favorites";
-    public const string HistoryLocation = "::history";
-
     private readonly AppSettings _settings;
     private readonly ReadingHistory _history;
-    // 履歴の一覧を作ったときの履歴の版（変わっていたら、出てきたときに作り直す）
-    private int _listedHistoryVersion = -1;
+    private readonly BrowserLocations _locations;
     private readonly ThumbnailLoader _thumbnails;
 
-    // 表示中の場所（フォルダのパス、または上の特別な場所）
-    private string _location = DrivesLocation;
+    // 表示中の場所。場所ごとの違い（中身・並べ方・開き方など）は BrowserLocation の各クラスが持つ
+    private BrowserLocation _location;
     // 表示している並び（_sortedItems を絞り込んだもの。絞り込んでいなければ _sortedItems そのもの）
     private List<BrowserItem> _items = new();
     // 並べ替えた後、絞り込む前の並び
@@ -50,10 +43,9 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     private string? _upMark;
 
     // フォルダツリー
-    private readonly FolderTreeNode _quickAccessRoot = new(FolderTreeNodeKind.QuickAccessRoot, "クイックアクセス", QuickAccessLocation);
-    private readonly FolderTreeNode _favoritesRoot = new(FolderTreeNodeKind.FavoritesRoot, "お気に入り", FavoritesLocation);
-    private readonly FolderTreeNode _historyRoot = new(FolderTreeNodeKind.HistoryRoot, "履歴", HistoryLocation);
-    private readonly FolderTreeNode _pcRoot = new(FolderTreeNodeKind.PcRoot, "PC", DrivesLocation);
+    private readonly FolderTreeNode _quickAccessRoot;
+    private readonly FolderTreeNode _pcRoot;
+    private readonly ObservableCollection<FolderTreeNode> _treeRoots;
     private readonly Task _drivesLoaded;
     private FolderTreeNode? _selectedNode;
     // 一覧の場所に合わせて選んだツリーの項目（まだ作られていない項目のこともある）
@@ -72,6 +64,8 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         InitializeComponent();
         _settings = settings;
         _history = history;
+        _locations = new BrowserLocations(settings, history);
+        _location = _locations.Drives;
         _log = log ?? TimingLog.Disabled;
         CaseSensitiveToggle.IsChecked = settings.BrowserFilterCaseSensitive;
         _treeAnchor = settings.BrowserTreeAnchor;
@@ -90,7 +84,16 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         ListColumn.Width = new GridLength(BrowserLayout.Clamp(
             settings.BrowserListWidth, BrowserLayout.DefaultListWidth, BrowserLayout.MinListWidth, double.NaN));
 
-        FolderTree.ItemsSource = new ObservableCollection<FolderTreeNode> { _quickAccessRoot, _favoritesRoot, _historyRoot, _pcRoot };
+        _quickAccessRoot = RootNode(FolderTreeNodeKind.QuickAccessRoot, _locations.QuickAccess);
+        _pcRoot = RootNode(FolderTreeNodeKind.PcRoot, _locations.Drives);
+        _treeRoots = new ObservableCollection<FolderTreeNode>
+        {
+            _quickAccessRoot,
+            RootNode(FolderTreeNodeKind.FavoritesRoot, _locations.Favorites),
+            RootNode(FolderTreeNodeKind.HistoryRoot, _locations.History),
+            _pcRoot,
+        };
+        FolderTree.ItemsSource = _treeRoots;
         RebuildQuickAccessNodes();
         _quickAccessRoot.IsExpanded = true;
         _pcRoot.IsExpanded = true;
@@ -101,14 +104,11 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         ContextMenuOpening += Panel_ContextMenuOpening;
         ContextMenuClosing += (_, _) => _menuOpen = false;
 
-        string start = settings.BrowserFolder switch
-        {
-            QuickAccessLocation or FavoritesLocation or HistoryLocation or DrivesLocation => settings.BrowserFolder,
-            { } saved when Directory.Exists(saved) => saved,
-            _ => Environment.GetFolderPath(Environment.SpecialFolder.MyPictures),
-        };
-        Navigate(start);
+        Navigate(_locations.Start(settings.BrowserFolder));
     }
+
+    private static FolderTreeNode RootNode(FolderTreeNodeKind kind, BrowserLocation location) =>
+        new(kind, location.Title, location.Id);
 
     public string Title => "フォルダ";
     public string Glyph => "\uE8B7";
@@ -138,8 +138,8 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
 
     public void OnShown()
     {
-        // 履歴を表示しているときは、前に出てからの変化（開いたもの・読んでいた位置）を映す
-        if (_location == HistoryLocation && _listedHistoryVersion != _history.Version)
+        // 履歴を表示しているときなど、前に出てからの変化（開いたもの・読んでいた位置）を映す
+        if (_location.IsStale)
         {
             Refresh();
             return;
@@ -165,10 +165,8 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         _currentPath = currentPath;
         _upMark = null;
 
-        bool listed = _sortedItems.Any(i => SamePath(i.Path, currentPath))
-            || (_location == FavoritesLocation && IsFavorite(currentPath))
-            || _location == HistoryLocation; // 履歴から開いたときは、履歴の一覧のままにする
-        if (!listed && !SamePath(_location, folder))
+        bool listed = _sortedItems.Any(i => PathRules.Same(i.Path, currentPath)) || _location.StaysFor(currentPath);
+        if (!listed && !PathRules.Same(_location.Id, folder))
         {
             _scrollToCurrent = true;
             Navigate(folder);
@@ -188,7 +186,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     // お気に入り・クイックアクセス
     // ---------------------------------------------------------------
 
-    public bool IsFavorite(string path) => _settings.Favorites.Any(f => SamePath(f, path));
+    public bool IsFavorite(string path) => _locations.Favorites.Contains(path);
 
     // ---------------------------------------------------------------
     // 履歴
@@ -197,21 +195,21 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     /// <summary>履歴が変わったとき（何かを開いたとき）。履歴を表示していて、パネルが出ていれば作り直す</summary>
     public void OnHistoryChanged()
     {
-        if (_location == HistoryLocation && IsVisible) Refresh();
+        if (_location == _locations.History && IsVisible) Refresh();
     }
 
     /// <summary>履歴の一覧を表示する（起動したとき）</summary>
     public void ShowHistory()
     {
         _scrollToCurrent = false;
-        Navigate(HistoryLocation);
+        Navigate(_locations.History);
     }
 
     private void RemoveFromHistory(string path)
     {
         if (!_history.Remove(path)) return;
         _history.Save();
-        if (_location == HistoryLocation) Refresh();
+        if (_location == _locations.History) Refresh();
     }
 
     private void ClearHistory()
@@ -223,39 +221,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         if (answer != MessageBoxResult.OK) return;
         _history.Clear();
         _history.Save();
-        if (_location == HistoryLocation) Refresh();
-    }
-
-    /// <summary>履歴を、開いた順に 1 つのフォルダの中身のように並べる。見つからないものも警告付きで出す</summary>
-    private static List<BrowserItem> ListHistory(List<HistoryEntry> entries)
-    {
-        var items = new List<BrowserItem>();
-        foreach (var entry in entries)
-        {
-            FileSystemInfo info = entry.Kind == HistoryKind.Archive ? new FileInfo(entry.Path) : new DirectoryInfo(entry.Path);
-            string? folder = Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(entry.Path));
-            string position = ReadingHistory.DescribePosition(entry);
-            var opened = entry.LastOpenedUtc.ToLocalTime();
-            var item = new BrowserItem(entry.Kind == HistoryKind.Archive ? BrowserItemKind.Archive : BrowserItemKind.Folder,
-                entry.Path, FolderName(entry.Path), info.Exists ? info.LastWriteTimeUtc : default)
-            {
-                Created = info.Exists ? info.CreationTimeUtc : default,
-                Size = info is FileInfo { Exists: true } file ? file.Length : 0,
-                Detail = string.Join("\n", new[]
-                    {
-                        folder,
-                        $"読んでいた位置: {(position.Length > 0 ? position : "不明")}",
-                        $"最後に開いた日時: {opened:yyyy/MM/dd HH:mm}",
-                    }.Where(s => !string.IsNullOrEmpty(s))),
-                Caption = position.Length > 0 ? $"{position}・{opened:M/d HH:mm}" : $"{opened:M/d HH:mm}",
-            };
-            if (!info.Exists)
-                item.SetError(entry.Kind == HistoryKind.Archive
-                    ? "ファイルが見つかりません（移動または削除された可能性があります）"
-                    : "フォルダが見つかりません（移動または削除された可能性があります）");
-            items.Add(item);
-        }
-        return items;
+        if (_location == _locations.History) Refresh();
     }
 
     /// <summary>お気に入りに入れる / 外す。入れた後なら true を返す。</summary>
@@ -263,47 +229,42 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     {
         bool added = !IsFavorite(path);
         if (added) _settings.Favorites.Add(path);
-        else _settings.Favorites.RemoveAll(f => SamePath(f, path));
+        else _settings.Favorites.RemoveAll(f => PathRules.Same(f, path));
         _settings.Save();
 
-        foreach (var item in _sortedItems.Where(i => SamePath(i.Path, path)))
+        foreach (var item in _sortedItems.Where(i => PathRules.Same(i.Path, path)))
             item.IsFavorite = added;
-        if (_location == FavoritesLocation) Refresh();
+        if (_location == _locations.Favorites) Refresh();
         return added;
     }
 
-    private bool IsQuickAccess(string path) => _settings.QuickAccess.Any(q => SamePath(q, path));
+    private bool IsQuickAccess(string path) => _locations.QuickAccess.Contains(path);
 
     private void ToggleQuickAccess(string path)
     {
-        if (IsQuickAccess(path)) _settings.QuickAccess.RemoveAll(q => SamePath(q, path));
+        if (IsQuickAccess(path)) _settings.QuickAccess.RemoveAll(q => PathRules.Same(q, path));
         else _settings.QuickAccess.Add(path);
         _settings.Save();
 
         RebuildQuickAccessNodes();
-        if (_location == QuickAccessLocation) Refresh();
+        if (_location == _locations.QuickAccess) Refresh();
         // クイックアクセスの項目を作り直したので、ツリーの選択も選び直す（起点を外したときは PC の枝に移る）
-        else if (!IsVirtualLocation(_location)) _ = SyncTreeAsync(_location);
+        else if (!_location.IsSpecial) _ = SyncTreeAsync(_location);
     }
 
     private void RebuildQuickAccessNodes()
     {
         _quickAccessRoot.Children.Clear();
         foreach (var folder in _settings.QuickAccess)
-            _quickAccessRoot.Children.Add(new FolderTreeNode(FolderTreeNodeKind.QuickAccessFolder, FolderName(folder), folder)
+            _quickAccessRoot.Children.Add(new FolderTreeNode(FolderTreeNodeKind.QuickAccessFolder, PathRules.NameOf(folder), folder)
             {
                 Parent = _quickAccessRoot,
             });
     }
 
-    private static string FolderName(string path) =>
-        Path.GetFileName(Path.TrimEndingDirectorySeparator(path)) is { Length: > 0 } name ? name : path;
-
     // ---------------------------------------------------------------
     // 場所の移動・一覧
     // ---------------------------------------------------------------
-
-    private static bool IsVirtualLocation(string location) => location.StartsWith("::", StringComparison.Ordinal);
 
     private void Refresh()
     {
@@ -311,32 +272,27 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         Navigate(_location);
     }
 
-    private async void Navigate(string location)
+    private void Navigate(string location) => Navigate(_locations.Find(location));
+
+    private async void Navigate(BrowserLocation location)
     {
         int version = ++_listVersion;
         _thumbnails.CancelPending();
         // 別の場所へ移ったら絞り込みはやめる（読み直しなど、同じ場所ならそのまま）
-        if (!SamePath(_location, location)) ClearFilter();
+        if (!PathRules.Same(_location.Id, location.Id)) ClearFilter();
         _location = location;
-        // 長いパスは末尾が切れて今どこかわからなくなるので、フォルダ名だけを出し、全体はツールチップで見せる
-        PathText.Text = location switch
-        {
-            DrivesLocation => "PC",
-            QuickAccessLocation => "クイックアクセス",
-            FavoritesLocation => "お気に入り",
-            HistoryLocation => "履歴",
-            _ => FolderName(location),
-        };
-        PathText.ToolTip = IsVirtualLocation(location) ? null : location;
-        UpButton.IsEnabled = !IsVirtualLocation(location);
+        // 出すのは名前だけなので、フォルダの全体のパスはツールチップで見せる
+        PathText.Text = location.Title;
+        PathText.ToolTip = location.IsSpecial ? null : location.Id;
+        UpButton.IsEnabled = !location.IsSpecial;
         UpdateSortButton();
         _ = SyncTreeAsync(location);
 
         // 前に読んだことのあるフォルダは、覚えていた一覧をすぐ出し、裏で読み直して変わっていれば差し替える
-        bool remember = !IsVirtualLocation(location);
-        if (remember && _folderLists.TryGet(location, out var remembered))
+        bool remember = !location.IsSpecial;
+        if (remember && _folderLists.TryGet(location.Id, out var remembered))
         {
-            _log.Write("フォルダの一覧(覚えていたもの)", $"{remembered.Count}件", location);
+            _log.Write("フォルダの一覧(覚えていたもの)", $"{remembered.Count}件", location.Id);
             _listingName = null;
             ShowItems(location, remembered, keepScroll: false);
 
@@ -351,12 +307,12 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
             if (fresh == null)
             {
                 // 消された・ネットワークが切れた、など。覚えていた一覧は出したままにして知らせる
-                _folderLists.Remove(location);
+                _folderLists.Remove(location.Id);
                 ShowNotice($"フォルダを読み直せませんでした（{refreshError}）");
             }
             else
             {
-                _folderLists.Put(location, fresh);
+                _folderLists.Put(location.Id, fresh);
                 if (!FolderListCache.SameContents(remembered, fresh))
                 {
                     _thumbnails.CancelPending();
@@ -383,7 +339,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
             ShowMessage($"フォルダを開けませんでした\n{error}");
             return;
         }
-        if (remember) _folderLists.Put(location, items);
+        if (remember) _folderLists.Put(location.Id, items);
         ShowItems(location, items, keepScroll: false);
     }
 
@@ -391,30 +347,18 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     /// 場所の中身を別スレッドで読む（ネットワーク上のフォルダなどは時間がかかることがあるので、画面を固めないように）。
     /// 読めなければ items は null で、error に理由が入る。かかった時間を記録する。
     /// </summary>
-    private async Task<(List<BrowserItem>? Items, string? Error)> ListAsync(string location, string logKind)
+    private async Task<(List<BrowserItem>? Items, string? Error)> ListAsync(BrowserLocation location, string logKind)
     {
-        var favorites = _settings.Favorites.ToList();
-        var quickAccess = _settings.QuickAccess.ToList();
-        var history = _settings.KeepHistory ? _history.Entries.ToList() : new List<HistoryEntry>();
-        int historyVersion = _history.Version;
         long start = System.Diagnostics.Stopwatch.GetTimestamp();
         try
         {
-            var items = await Task.Run(() => location switch
-            {
-                DrivesLocation => ListDrives(),
-                QuickAccessLocation => ListQuickAccess(quickAccess),
-                FavoritesLocation => ListFavorites(favorites),
-                HistoryLocation => ListHistory(history),
-                _ => ListFolder(location),
-            });
-            if (location == HistoryLocation) _listedHistoryVersion = historyVersion;
-            _log.Write(logKind, $"読む={TimingLog.Ms(System.Diagnostics.Stopwatch.GetElapsedTime(start))} {items.Count}件", location);
+            var items = await Task.Run(location.PrepareList());
+            _log.Write(logKind, $"読む={TimingLog.Ms(System.Diagnostics.Stopwatch.GetElapsedTime(start))} {items.Count}件", location.Id);
             return (items, null);
         }
         catch (Exception ex)
         {
-            _log.Write(logKind, $"読む={TimingLog.Ms(System.Diagnostics.Stopwatch.GetElapsedTime(start))} 結果={ex.Message}", location);
+            _log.Write(logKind, $"読む={TimingLog.Ms(System.Diagnostics.Stopwatch.GetElapsedTime(start))} 結果={ex.Message}", location.Id);
             return (null, ex.Message);
         }
     }
@@ -423,7 +367,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     /// 一覧を表示する。keepScroll が true なら今のスクロール位置のまま（読み直して差し替えたとき）、
     /// false なら今表示しているもの、または先頭が見える位置へスクロールする。
     /// </summary>
-    private void ShowItems(string location, List<BrowserItem> items, bool keepScroll)
+    private void ShowItems(BrowserLocation location, List<BrowserItem> items, bool keepScroll)
     {
         foreach (var item in items)
         {
@@ -442,9 +386,9 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         UpdateStatusBar();
         ShowEmptyMessage();
 
-        if (location != _settings.BrowserFolder)
+        if (location.Id != _settings.BrowserFolder)
         {
-            _settings.BrowserFolder = location;
+            _settings.BrowserFolder = location.Id;
             _settings.Save();
         }
 
@@ -469,116 +413,22 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         return null;
     }
 
-    /// <summary>フォルダの中身（並べ替えは後で FolderSorter が行う）</summary>
-    private static List<BrowserItem> ListFolder(string folder)
-    {
-        var items = new List<BrowserItem>();
-        foreach (var info in new DirectoryInfo(folder).EnumerateFileSystemInfos())
-        {
-            // 隠しファイル・システムファイルは出さない
-            if ((info.Attributes & (FileAttributes.Hidden | FileAttributes.System)) != 0) continue;
-
-            BrowserItemKind? kind = info switch
-            {
-                DirectoryInfo => BrowserItemKind.Folder,
-                _ when PageSource.IsArchive(info.Name) => BrowserItemKind.Archive,
-                _ when ImageLoader.IsImage(info.Name) => BrowserItemKind.Image,
-                _ => null,
-            };
-            if (kind is { } k) items.Add(CreateItem(k, info));
-        }
-        return items;
-    }
-
-    private static BrowserItem CreateItem(BrowserItemKind kind, FileSystemInfo info, string? detail = null) =>
-        new(kind, info.FullName, info.Name, info.Exists ? info.LastWriteTimeUtc : default)
-        {
-            Created = info.Exists ? info.CreationTimeUtc : default,
-            Size = info is FileInfo { Exists: true } file ? file.Length : 0,
-            Detail = detail,
-        };
-
-    /// <summary>クイックアクセスのフォルダ（登録した順）。見つからないものは警告を出す。</summary>
-    private static List<BrowserItem> ListQuickAccess(List<string> folders)
-    {
-        var items = new List<BrowserItem>();
-        foreach (var folder in folders)
-        {
-            var info = new DirectoryInfo(folder);
-            var item = new BrowserItem(BrowserItemKind.Folder, folder, FolderName(folder),
-                info.Exists ? info.LastWriteTimeUtc : default)
-            {
-                Created = info.Exists ? info.CreationTimeUtc : default,
-                Detail = folder,
-            };
-            if (!info.Exists) item.SetError("フォルダが見つかりません");
-            items.Add(item);
-        }
-        return items;
-    }
-
-    /// <summary>
-    /// お気に入りの圧縮ファイルを、1 つのフォルダの中身のように並べる（並べ替えは FolderSorter が行う）。
-    /// 見つからないもの（移動・削除された）も警告付きで出し、右クリックで外せるようにする。
-    /// </summary>
-    private static List<BrowserItem> ListFavorites(List<string> files)
-    {
-        var items = new List<BrowserItem>();
-        foreach (var file in files)
-        {
-            var info = new FileInfo(file);
-            var item = CreateItem(BrowserItemKind.Archive, info, info.DirectoryName);
-            if (!info.Exists) item.SetError("ファイルが見つかりません（移動または削除された可能性があります）");
-            items.Add(item);
-        }
-        return items;
-    }
-
-    private static List<(string Path, string Name)> ListDriveInfos()
-    {
-        var drives = new List<(string, string)>();
-        foreach (var drive in DriveInfo.GetDrives())
-        {
-            string name = drive.Name.TrimEnd('\\');
-            try
-            {
-                if (!drive.IsReady) continue; // 空の DVD ドライブなど
-                if (drive.VolumeLabel is { Length: > 0 } label) name = $"{label} ({drive.Name.TrimEnd('\\')})";
-            }
-            catch
-            {
-                // ラベルを読めなくても、ドライブ名だけで出す
-            }
-            drives.Add((drive.RootDirectory.FullName, name));
-        }
-        return drives;
-    }
-
-    private static List<BrowserItem> ListDrives() =>
-        ListDriveInfos().Select(d => new BrowserItem(BrowserItemKind.Drive, d.Path, d.Name, default)).ToList();
-
     private void GoUp()
     {
-        if (IsVirtualLocation(_location)) return;
+        if (_location.IsSpecial) return;
         // ドライブの直下からさらに上へ行くと、ドライブの一覧になる
-        string parent = Directory.GetParent(_location)?.FullName ?? DrivesLocation;
+        string parent = Directory.GetParent(_location.Id)?.FullName ?? _locations.Drives.Id;
         // 上に移ったら、今までいたフォルダを見える位置に出す
-        _upMark = _location;
+        _upMark = _location.Id;
         _scrollToCurrent = true;
         Navigate(parent);
     }
 
     private void UpdateCurrentMarks()
     {
-        // 履歴のフォルダは、その中の画像を見ているときに今表示しているものとする
-        string? currentFolder = _location == HistoryLocation && _currentPath != null ? Path.GetDirectoryName(_currentPath) : null;
         foreach (var item in _sortedItems)
-            item.IsCurrent = _currentPath != null && (SamePath(item.Path, _currentPath)
-                || (currentFolder != null && item.Kind == BrowserItemKind.Folder && SamePath(item.Path, currentFolder)));
+            item.IsCurrent = _currentPath != null && _location.IsCurrent(item, _currentPath);
     }
-
-    private static bool SamePath(string a, string b) =>
-        string.Equals(a.TrimEnd('\\'), b.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
 
     private void ScrollToCurrent()
     {
@@ -586,7 +436,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         if (!IsVisible || RowList.ActualWidth <= 0) return;
         UpdateCurrentMarks();
         // 上のフォルダへ移った直後は元いたフォルダを、それ以外は今表示しているものを見せる
-        var current = _upMark != null ? _items.FindIndex(i => SamePath(i.Path, _upMark)) : -1;
+        var current = _upMark != null ? _items.FindIndex(i => PathRules.Same(i.Path, _upMark)) : -1;
         if (current < 0) current = _items.FindIndex(i => i.IsCurrent);
         if (current < 0 || _columns <= 0) return;
         if (RowList.Items.Count > current / _columns)
@@ -600,26 +450,14 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     // 並べ替え（フォルダごとに覚える）
     // ---------------------------------------------------------------
 
-    /// <summary>並べ方の初期値。クイックアクセスは登録した順、履歴は開いた順、ドライブの一覧は Windows が返す順、それ以外は名前の昇順。</summary>
-    private static FolderSortSetting DefaultSort(string location) =>
-        location is QuickAccessLocation or HistoryLocation or DrivesLocation
-            ? new FolderSortSetting(FolderSortKey.Registered, false)
-            : new FolderSortSetting(FolderSortKey.Name, false);
-
-    /// <summary>並べ方を覚えるときのキー（"C:\a\" と "C:\a" を同じに扱う）</summary>
-    private static string SortKeyOf(string location) =>
-        IsVirtualLocation(location) ? location : Path.TrimEndingDirectorySeparator(location);
-
     private FolderSortSetting CurrentSort =>
-        _location != DrivesLocation && _settings.FolderSorts.TryGetValue(SortKeyOf(_location), out var sort)
-            ? sort
-            : DefaultSort(_location);
+        _location.CanSort && _settings.FolderSorts.TryGetValue(_location.SortKey, out var sort) ? sort : _location.DefaultSort;
 
     private void UpdateSortButton()
     {
         // ドライブの一覧は並べ替えない
-        SortButton.IsEnabled = _location != DrivesLocation;
-        SortLabel.Text = SortLabelOf(CurrentSort);
+        SortButton.IsEnabled = _location.CanSort;
+        SortLabel.Text = _location.SortLabel(CurrentSort);
     }
 
     private void SortButton_Click(object sender, RoutedEventArgs e)
@@ -630,7 +468,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
             PlacementTarget = SortButton,
             Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom,
         };
-        if (_location is QuickAccessLocation or HistoryLocation) AddSortItem(menu, new FolderSortSetting(FolderSortKey.Registered, false), current);
+        if (_location.DefaultSort.Key == FolderSortKey.Registered) AddSortItem(menu, _location.DefaultSort, current);
         foreach (var key in new[] { FolderSortKey.Name, FolderSortKey.Modified, FolderSortKey.Created, FolderSortKey.Size })
         {
             AddSortItem(menu, new FolderSortSetting(key, false), current);
@@ -647,21 +485,17 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
 
     private void AddSortItem(ContextMenu menu, FolderSortSetting sort, FolderSortSetting current)
     {
-        var item = new MenuItem { Header = SortLabelOf(sort), IsChecked = sort.SameAs(current) };
+        var item = new MenuItem { Header = _location.SortLabel(sort), IsChecked = sort.SameAs(current) };
         item.Click += (_, _) => ChooseSort(sort);
         menu.Items.Add(item);
     }
 
-    /// <summary>並べ方の名前。履歴の「登録順」は「開いた順」と出す（新しく開いたものが先）</summary>
-    private string SortLabelOf(FolderSortSetting sort) =>
-        _location == HistoryLocation && sort.Key == FolderSortKey.Registered ? "開いた順" : sort.Label;
-
     /// <summary>並べ方を選ぶ。このフォルダの並べ方として覚え、次に表示するときも同じ並べ方にする。</summary>
     private void ChooseSort(FolderSortSetting sort)
     {
-        string key = SortKeyOf(_location);
+        string key = _location.SortKey;
         // 初期値と同じなら記録を消す（設定ファイルが、開いたフォルダの数だけ大きくならないように）
-        if (sort.SameAs(DefaultSort(_location))) _settings.FolderSorts.Remove(key);
+        if (sort.SameAs(_location.DefaultSort)) _settings.FolderSorts.Remove(key);
         else _settings.FolderSorts[key] = sort;
         _settings.Save();
 
@@ -683,7 +517,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         List<(string Path, string Name)> drives;
         try
         {
-            drives = await Task.Run(ListDriveInfos);
+            drives = await Task.Run(DrivesLocation.ListDrives);
         }
         catch
         {
@@ -695,23 +529,17 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     }
 
     /// <summary>一覧で表示している場所に合わせて、ツリーの選択を移す（途中のフォルダは開く）。</summary>
-    private async Task SyncTreeAsync(string location)
+    private async Task SyncTreeAsync(BrowserLocation place)
     {
         int version = ++_treeSyncVersion;
-        FolderTreeNode? target = location switch
-        {
-            QuickAccessLocation => _quickAccessRoot,
-            FavoritesLocation => _favoritesRoot,
-            HistoryLocation => _historyRoot,
-            DrivesLocation => _pcRoot,
-            _ => null,
-        };
+        string location = place.Id;
+        var target = place.IsSpecial ? _treeRoots.First(r => r.Location == location) : null;
         if (target == null)
         {
             // クイックアクセスの項目から入って、その中にいるあいだは、クイックアクセスの枝でたどる
             string? anchor = TreeAnchor.Choose(_treeAnchor, location, _settings.QuickAccess);
             SetTreeAnchor(anchor);
-            if (_selectedNode is { IsFolder: true } selected && SamePath(selected.Location, location)
+            if (_selectedNode is { IsFolder: true } selected && PathRules.Same(selected.Location, location)
                 && IsInTree(selected) && SameAnchor(QuickAccessAncestor(selected), anchor)) return;
             target = anchor != null
                 ? await FindQuickAccessNodeAsync(anchor, location, version)
@@ -804,7 +632,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         await _drivesLoaded;
         string? root = Path.GetPathRoot(path);
         if (string.IsNullOrEmpty(root)) return null;
-        var node = _pcRoot.Children.FirstOrDefault(d => SamePath(d.Location, root));
+        var node = _pcRoot.Children.FirstOrDefault(d => PathRules.Same(d.Location, root));
         if (node == null) return null;
 
         _pcRoot.IsExpanded = true;
@@ -814,7 +642,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     /// <summary>クイックアクセスの項目（起点）から、その中の path の項目までたどる。項目がなければ PC の枝でたどる</summary>
     private async Task<FolderTreeNode?> FindQuickAccessNodeAsync(string anchor, string path, int version)
     {
-        var node = _quickAccessRoot.Children.FirstOrDefault(q => SamePath(q.Location, anchor));
+        var node = _quickAccessRoot.Children.FirstOrDefault(q => PathRules.Same(q.Location, anchor));
         if (node == null) return await FindFolderNodeAsync(path, version);
         _quickAccessRoot.IsExpanded = true;
         return await WalkDownAsync(node, TreeAnchor.RelativeParts(anchor, path), version);
@@ -844,7 +672,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         _settings.Save();
     }
 
-    private static bool SameAnchor(string? a, string? b) => a == null ? b == null : b != null && SamePath(a, b);
+    private static bool SameAnchor(string? a, string? b) => a == null ? b == null : b != null && PathRules.Same(a, b);
 
     /// <summary>項目がクイックアクセスの枝にあれば、その枝の元（クイックアクセスの項目）のフォルダ。PC の枝などなら null</summary>
     private static string? QuickAccessAncestor(FolderTreeNode node)
@@ -865,7 +693,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
             if (!parent.Children.Contains(n)) return false;
             n = parent;
         }
-        return n == _quickAccessRoot || n == _pcRoot || n == _favoritesRoot || n == _historyRoot;
+        return _treeRoots.Contains(n);
     }
 
     private void FolderTree_SelectedItemChanged(object sender, RoutedPropertyChangedEventArgs<object> e)
@@ -877,7 +705,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         if (node.IsFolder) SetTreeAnchor(QuickAccessAncestor(node));
         else if (node == _pcRoot) SetTreeAnchor(null);
         // 一覧に合わせてツリーを選び直したときは、移らない（もう表示している）
-        if (SamePath(node.Location, _location)) return;
+        if (PathRules.Same(node.Location, _location.Id)) return;
 
         _upMark = null;
         _scrollToCurrent = true;
@@ -1022,15 +850,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         if (_items.Count > 0) { ShowMessage(null); return; }
         ShowMessage(_sortedItems.Count > 0
             ? $"「{FilterBox.Text.Trim()}」を含むものはありません"
-            : _location switch
-            {
-                QuickAccessLocation => "クイックアクセスにフォルダがありません\nフォルダを右クリックして追加できます",
-                FavoritesLocation => "お気に入りがありません\n圧縮ファイルを右クリックするか、読んでいる途中に F キーで追加できます",
-                HistoryLocation => _settings.KeepHistory
-                    ? "履歴がありません\n開いた圧縮ファイル・フォルダが、開いた順にここに並びます"
-                    : "履歴を残さない設定になっています\n（設定ファイルの KeepHistory）",
-                _ => "フォルダ・圧縮ファイル・画像がありません",
-            });
+            : _location.EmptyMessage);
     }
 
     private void FilterBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -1088,53 +908,29 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
     {
         if ((sender as FrameworkElement)?.DataContext is not BrowserItem item) return;
 
-        // 履歴は、フォルダも中へ移るのではなく開く（前回読んでいたページから）
-        if (_location == HistoryLocation && item.Kind is BrowserItemKind.Archive or BrowserItemKind.Folder)
+        // 圧縮ファイル・画像は開く。フォルダは中へ移る（履歴では、フォルダも読んでいたページから開く）
+        bool isFolder = item.Kind is BrowserItemKind.Drive or BrowserItemKind.Folder;
+        if (isFolder && !_location.OpensFolders)
         {
-            bool exists = item.Kind == BrowserItemKind.Archive ? File.Exists(item.Path) : Directory.Exists(item.Path);
-            if (!exists)
-            {
-                item.SetError("見つかりません（移動または削除された可能性があります）");
-                ShowNotice($"{item.Name} が見つかりません。右クリックで履歴から外せます。");
-                return;
-            }
-            if (FilterBox.IsKeyboardFocusWithin) Window.GetWindow(this)?.Focus();
-            OpenRequested?.Invoke(item.Path, null);
+            if (_location.AnchorsTree) SetTreeAnchor(item.Path);
+            _upMark = null;
+            _scrollToCurrent = false;
+            Navigate(item.Path);
             return;
         }
 
-        switch (item.Kind)
+        // 見つからないものは開こうとしない（お気に入りに登録したまま移動・削除されたものなど）。
+        // 一覧を作った後に消えた場合もあるので、クリックした時点で確かめる。逆に、戻ってきていれば開く
+        if (!(isFolder ? Directory.Exists(item.Path) : File.Exists(item.Path)))
         {
-            case BrowserItemKind.Drive:
-            case BrowserItemKind.Folder:
-                // クイックアクセスの一覧から入ったときは、その項目を起点にする
-                if (_location == QuickAccessLocation) SetTreeAnchor(item.Path);
-                _upMark = null;
-                _scrollToCurrent = false;
-                Navigate(item.Path);
-                break;
-            default:
-                // 見つからないファイルは開こうとしない（お気に入りに登録したまま移動・削除されたものなど）。
-                // 一覧を作った後に消えた場合もあるので、クリックした時点で確かめる。逆に、戻ってきていれば開く
-                if (!File.Exists(item.Path))
-                {
-                    item.SetError("ファイルが見つかりません（移動または削除された可能性があります）");
-                    ShowNotice(_location == FavoritesLocation
-                        ? $"{item.Name} が見つかりません。右クリックでお気に入りから外せます。"
-                        : $"{item.Name} が見つかりません。");
-                    break;
-                }
-                // お気に入りの中から開いたときは、Ctrl＋← / → でお気に入りの並びをたどれるようにする
-                IReadOnlyList<string>? siblings = _location == FavoritesLocation
-                    // 見つからないものは飛ばす（表紙が壊れているだけのものは、2 枚目以降を読めることがあるので含める）
-                    // 絞り込んでいても、お気に入り全体をたどる
-                    ? _sortedItems.Where(i => i.Kind == BrowserItemKind.Archive && File.Exists(i.Path)).Select(i => i.Path).ToList()
-                    : null;
-                // 絞り込みの入力欄にキーが残っていたら、開いた画像をすぐキーでめくれるようにウィンドウに戻す
-                if (FilterBox.IsKeyboardFocusWithin) Window.GetWindow(this)?.Focus();
-                OpenRequested?.Invoke(item.Path, siblings);
-                break;
+            item.SetError(_location.MissingError);
+            ShowNotice(_location.MissingNotice(item.Name));
+            return;
         }
+        var siblings = _location.SiblingsIn(_sortedItems);
+        // 絞り込みの入力欄にキーが残っていたら、開いた画像をすぐキーでめくれるようにウィンドウに戻す
+        if (FilterBox.IsKeyboardFocusWithin) Window.GetWindow(this)?.Focus();
+        OpenRequested?.Invoke(item.Path, siblings);
     }
 
     private void UpButton_Click(object sender, RoutedEventArgs e) => GoUp();
@@ -1172,7 +968,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         }
 
         // 履歴では、その項目を外す・すべて消す。ツリーの「履歴」からもすべて消せる
-        if (context is BrowserItem historyItem && _location == HistoryLocation)
+        if (context is BrowserItem historyItem && _location == _locations.History)
         {
             menu.Items.Insert(0, new Separator());
             var remove = new MenuItem { Header = "履歴から外す" };
@@ -1181,7 +977,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         }
 
         // お気に入り・クイックアクセスの一覧では、そのものがあるフォルダへ移れるようにする
-        if (context is BrowserItem { Kind: not BrowserItemKind.Drive } listed && IsVirtualLocation(_location)
+        if (context is BrowserItem { Kind: not BrowserItemKind.Drive } listed && _location.IsSpecial
             && Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(listed.Path)) is { } parent
             && Directory.Exists(parent))
         {
@@ -1205,7 +1001,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
         }
 
         // 履歴（一覧の項目・ツリーの「履歴」）では、最後にすべて消す項目を出す
-        if (_history.Entries.Count > 0 && (context is BrowserItem && _location == HistoryLocation
+        if (_history.Entries.Count > 0 && (context is BrowserItem && _location == _locations.History
                 || context is FolderTreeNode { Kind: FolderTreeNodeKind.HistoryRoot }))
         {
             if (menu.Items.Count > 0) menu.Items.Add(new Separator());
@@ -1241,7 +1037,7 @@ public partial class FileBrowserPanel : UserControl, ISidePanel
                 return;
         }
 
-        if (_settings.Favorites.RemoveAll(f => SamePath(f, item.Path)) > 0) _settings.Save();
+        if (_settings.Favorites.RemoveAll(f => PathRules.Same(f, item.Path)) > 0) _settings.Save();
         if (_history.Remove(item.Path)) _history.Save();
         FileDeleted?.Invoke(item.Path);
         ShowNotice($"{item.Name} をごみ箱へ移しました");

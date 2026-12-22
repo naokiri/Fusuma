@@ -40,7 +40,7 @@ public sealed class FolderTreeNode : INotifyPropertyChanged
     /// <summary>親の項目（一番上の項目なら null）</summary>
     public FolderTreeNode? Parent { get; init; }
 
-    /// <summary>一覧に表示する場所（フォルダのパス、または FileBrowserPanel の特別な場所の名前）</summary>
+    /// <summary>一覧に表示する場所（フォルダのパス、または 特別な場所の名前。BrowserLocation.Id）</summary>
     public string Location { get; }
 
     public ObservableCollection<FolderTreeNode> Children { get; } = new();
